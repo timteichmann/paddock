@@ -243,6 +243,100 @@ load_packages() {
   [[ -z $list ]] || mapfile -t _pkgs <<<"$list"
 }
 
+# Tool settings: tools/<tool>/settings/<setting>.env holds KEY=VALUE lines
+# applied over tools/<tool>/env when the setting is on for an instance
+# (instances/<name>/settings.txt). Its first comment line describes it.
+validate_setting_name() {
+  [[ $1 =~ $NAME_RE ]] || die "invalid setting name '$1'"
+}
+
+# Settings tool $1 offers, from the data dir and the config dir.
+list_settings() {
+  local f
+  for f in "$DATA_DIR/tools/$1/settings/"*.env "$CONFIG_DIR/tools/$1/settings/"*.env; do
+    f=${f##*/}; f=${f%.env}
+    [[ $f =~ $NAME_RE ]] && printf '%s\n' "$f"
+  done | sort -u
+}
+
+setting_file() { data_file "tools/$1/settings/$2.env"; } # tool setting
+
+setting_description() { # tool setting
+  local f; f=$(setting_file "$1" "$2") || return 0
+  sed -n 's/^#[[:space:]]*//p' "$f" | head -n1
+}
+
+# Die unless tool $1 offers setting $2.
+require_setting() {
+  validate_setting_name "$2"
+  setting_file "$1" "$2" >/dev/null \
+    || die "tool '$1' has no setting '$2' (available: $(list_settings "$1" | paste -sd' '))"
+}
+
+# Print validated setting names from a file (comments/blank lines ignored).
+read_settings() {
+  local f=$1 line n=0 w
+  local -a words
+  [[ -f $f ]] || return 0
+  while IFS= read -r line || [[ -n $line ]]; do
+    n=$((n + 1))
+    line="${line%%#*}"
+    read -r -a words <<<"$line"
+    for w in "${words[@]}"; do
+      if [[ ! $w =~ $NAME_RE ]]; then
+        printf 'paddock: error: %s:%d: invalid setting name %q\n' "$f" "$n" "$w" >&2
+        return 1
+      fi
+      printf '%s\n' "$w"
+    done
+  done <"$f"
+}
+
+# Load instance $1's settings (sorted, unique) into the array named $2.
+load_settings() {
+  local -n _sets=$2
+  local list
+  list=$(read_settings "$(instance_dir "$1")/settings.txt" | sort -u) || exit 1
+  _sets=()
+  [[ -z $list ]] || mapfile -t _sets <<<"$list"
+}
+
+# Merge KEY=VALUE lines of env file $1 into the associative array named $2
+# (keys in order in the array named $3). Like podman's --env-file, but a
+# line without '=' (which podman would take from the host) is an error.
+merge_env_file() {
+  local f=$1 line n=0 key
+  local -n _env=$2 _order=$3
+  while IFS= read -r line || [[ -n $line ]]; do
+    n=$((n + 1))
+    [[ $line =~ ^[[:space:]]*(#|$) ]] && continue
+    [[ $line == *=* ]] || die "$f:$n: expected KEY=VALUE"
+    key=${line%%=*}
+    [[ $key =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "$f:$n: invalid variable name '$key'"
+    [[ -v _env[$key] ]] || _order+=("$key")
+    _env[$key]=${line#*=}
+  done <"$f"
+}
+
+# podman -e arguments for instance $1 (tool $2): tools/<tool>/env with the
+# instance's settings applied; variables left empty are not set.
+tool_env_args() {
+  local name=$1 tool=$2 f s k
+  local -A env=()
+  local -a order=() sets
+  if f=$(data_file "tools/$tool/env"); then merge_env_file "$f" env order; fi
+  load_settings "$name" sets
+  for s in "${sets[@]}"; do
+    f=$(setting_file "$tool" "$s") \
+      || die "instance '$name' has setting '$s', which tool '$tool' does not offer; remove it with 'paddock settings $name off $s'"
+    merge_env_file "$f" env order
+  done
+  for k in "${order[@]}"; do
+    [[ -n ${env[$k]} ]] && printf -- '-e\n%s=%s\n' "$k" "${env[$k]}"
+  done
+  return 0
+}
+
 # Remove duplicates and entries covered by a wildcard (Squid treats overlaps
 # as fatal). stdin -> stdout, sorted.
 dedupe_domains() {
@@ -754,10 +848,13 @@ git_warnings() { # name ws
 # ------------------------------------------------------------- containers --
 
 create_containers() {
-  local name=$1 ws ip uid gid tool envf img
-  local -a pkgs
+  local name=$1 ws ip uid gid tool img envs
+  local -a pkgs sets tenv=()
   tool=$(instance_tool "$name")
   load_packages "$name" pkgs
+  load_settings "$name" sets
+  envs=$(tool_env_args "$name" "$tool")
+  [[ -z $envs ]] || mapfile -t tenv <<<"$envs"
   img=$(instance_image "$name")
   podman image exists "$img" || die "image $img not found; run 'paddock recreate $name'"
   ws=$(verify_workspace "$name")
@@ -784,8 +881,7 @@ create_containers() {
     -v "$(instance_dir "$name")/proxy:/etc/paddock:$(mount_opt ro)" \
     "$PROXY_IMAGE" >/dev/null
 
-  local -a tenv=() gitv=()
-  if envf=$(data_file "tools/$tool/env"); then tenv=(--env-file "$envf"); fi
+  local -a gitv=()
   mapfile -t gitv < <(git_mount_args "$ws")
   local -a protv=()
   load_tool "$tool"
@@ -798,6 +894,7 @@ create_containers() {
   podman create --name "$(agent_ctr "$name")" "${common[@]}" "${alimits[@]}" \
     --label "paddock.tool=$tool" \
     --label "paddock.packages=$(IFS=,; printf '%s' "${pkgs[*]}")" \
+    --label "paddock.settings=$(IFS=,; printf '%s' "${sets[*]}")" \
     --hostname "$name" \
     --network "$(int_net "$name")" \
     --dns=none \
@@ -836,6 +933,7 @@ start_instance() {
   load_tool "$(instance_tool "$name")"
   protect_check "$name" "$ws"
   packages_warning "$name"
+  settings_warning "$name"
   # A start by attach/shell: the instance stops again with its last session.
   { ctr_running "$pc" && ctr_running "$ac"; } || rm -f -- "$(keep_marker "$name")"
   if ! ctr_running "$pc"; then
@@ -853,6 +951,14 @@ packages_warning() {
   load_packages "$1" pkgs
   [[ $(object_label "$(agent_ctr "$1")" paddock.packages) == "$(IFS=,; printf '%s' "${pkgs[*]}")" ]] \
     || warn "the packages of '$1' changed; run 'paddock recreate $1' to use them"
+}
+
+# Warn if instance $1's settings changed since its containers were created.
+settings_warning() {
+  local -a sets
+  load_settings "$1" sets
+  [[ $(object_label "$(agent_ctr "$1")" paddock.settings) == "$(IFS=,; printf '%s' "${sets[*]}")" ]] \
+    || warn "the settings of '$1' changed; run 'paddock recreate $1' to use them"
 }
 
 # Marker of an instance started with `paddock start`: it keeps running after
@@ -960,7 +1066,7 @@ term_env_args() {
 # --------------------------------------------------------------- commands --
 
 cmd_create() {
-  local tool="" name="" path="" domains_csv="" packages_csv=""
+  local tool="" name="" path="" domains_csv="" packages_csv="" settings_csv=""
   while (($#)); do
     case $1 in
       --no-agents-md) warn "--no-agents-md is no longer needed: paddock does not write AGENTS.md into workspaces"; shift ;;
@@ -968,12 +1074,14 @@ cmd_create() {
       --domains=*) domains_csv=${1#*=}; shift ;;
       --packages) (($# >= 2)) || die "--packages needs a value"; packages_csv=$2; shift 2 ;;
       --packages=*) packages_csv=${1#*=}; shift ;;
+      --settings) (($# >= 2)) || die "--settings needs a value"; settings_csv=$2; shift 2 ;;
+      --settings=*) settings_csv=${1#*=}; shift ;;
       -*) die "unknown option '$1'" ;;
       *) if [[ -z $tool ]]; then tool=$1; elif [[ -z $name ]]; then name=$1
          elif [[ -z $path ]]; then path=$1; else die "unexpected argument '$1'"; fi; shift ;;
     esac
   done
-  [[ -n $tool && -n $name && -n $path ]] || die "usage: paddock create <tool> <name> <path> [--domains d1,d2,...] [--packages p1,p2,...]"
+  [[ -n $tool && -n $name && -n $path ]] || die "usage: paddock create <tool> <name> <path> [--domains d1,d2,...] [--packages p1,p2,...] [--settings s1,s2,...]"
   load_tool "$tool"
   validate_name "$name"
   local dir; dir=$(instance_dir "$name")
@@ -1000,6 +1108,14 @@ cmd_create() {
       validate_package "$d"; packages+=("$d")
     done
   fi
+  local -a settings=()
+  if [[ -n $settings_csv ]]; then
+    IFS=, read -r -a parts <<<"$settings_csv"
+    for d in "${parts[@]}"; do
+      d=${d//[[:space:]]/}; [[ -z $d ]] && continue
+      require_setting "$tool" "$d"; settings+=("$d")
+    done
+  fi
 
   require_images "$tool"
 
@@ -1023,6 +1139,7 @@ cmd_create() {
     if ((${#domains[@]})); then printf '%s\n' "${domains[@]}" | sort -u; fi
   } | atomic_write "$dir/domains.txt" 0644
   if ((${#packages[@]})); then printf '%s\n' "${packages[@]}"; fi | write_instance_packages "$name"
+  if ((${#settings[@]})); then printf '%s\n' "${settings[@]}"; fi | write_instance_settings "$name"
 
   local -a pkgs; load_packages "$name" pkgs
   build_inst_image "$name" "${pkgs[@]}" || die "could not build the image for '$name' (unknown package?)"
@@ -1039,6 +1156,7 @@ cmd_recreate() {
   # Check and build before removing anything, so a refusal or a failed build
   # leaves the instance as it was.
   verify_workspace "$name" >/dev/null
+  tool_env_args "$name" "$tool" >/dev/null
   local -a pkgs; load_packages "$name" pkgs
   build_inst_image "$name" "${pkgs[@]}" \
     || die "could not build the image for '$name'; instance unchanged (fix with 'paddock packages $name edit')"
@@ -1304,6 +1422,56 @@ cmd_packages() {
       printf '%s\n' "$list" | set_instance_packages "$name"
       ;;
     *) die "unknown packages subcommand '$sub' (list|add|rm|edit)" ;;
+  esac
+}
+
+write_instance_settings() { # name, settings on stdin
+  local f; f="$(instance_dir "$1")/settings.txt"
+  { printf '# tool settings that are on for instance %s (see paddock settings %s list)\n' "$1" "$1"
+    sort -u | grep . || true; } | atomic_write "$f" 0644
+}
+
+cmd_settings() {
+  (($# >= 2)) || die "usage: paddock settings <name> list|on|off [setting...]"
+  local name=$1 sub=$2; shift 2
+  require_instance "$name"
+  local tool s state; tool=$(instance_tool "$name")
+  local -a cur
+  load_settings "$name" cur
+  case $sub in
+    list)
+      (($# == 0)) || die "usage: paddock settings <name> list"
+      while IFS= read -r s; do
+        state=off
+        printf '%s\n' "${cur[@]}" | grep -qxF -- "$s" && state=on
+        printf '%-20s %-4s %s\n' "$s" "$state" "$(setting_description "$tool" "$s")"
+      done < <({ list_settings "$tool"; ((${#cur[@]} == 0)) || printf '%s\n' "${cur[@]}"; } | sort -u)
+      ;;
+    on|off)
+      (($#)) || die "usage: paddock settings <name> $sub <setting>..."
+      for s in "$@"; do
+        # off also removes settings the tool no longer offers.
+        if [[ $sub == on ]]; then require_setting "$tool" "$s"; else validate_setting_name "$s"; fi
+      done
+      local -a new
+      if [[ $sub == on ]]; then
+        new=("${cur[@]}" "$@")
+      else
+        for s in "$@"; do
+          printf '%s\n' "${cur[@]}" | grep -qxF -- "$s" || warn "$s is not on for '$name'"
+        done
+        mapfile -t new < <(printf '%s\n' "${cur[@]}" | grep -vxF -f <(printf '%s\n' "$@") || true)
+      fi
+      local before after
+      before=$(printf '%s\n' "${cur[@]}" | sort -u | grep . || true)
+      after=$(printf '%s\n' "${new[@]}" | sort -u | grep . || true)
+      if [[ $before == "$after" ]]; then info "settings of '$name' unchanged"; return 0; fi
+      printf '%s\n' "$after" | write_instance_settings "$name"
+      if ctr_exists "$(agent_ctr "$name")"; then
+        info "settings of '$name' saved; run 'paddock recreate $name' to use them (ends sessions in the instance; home volume and workspace are kept)"
+      fi
+      ;;
+    *) die "unknown settings subcommand '$sub' (list|on|off)" ;;
   esac
 }
 
@@ -1592,6 +1760,7 @@ Usage: paddock <command> [args]
 
   create <tool> <name> <path> [--domains d1,d2,...]   create an instance (not started)
          [--packages p1,p2,...]                       ... with extra pacman packages
+         [--settings s1,s2,...]                       ... with tool settings on
   start <name>                                        start proxy, then agent; keeps running
   attach <name> [--yolo] [-- tool args]               run the tool in /workspace
   shell <name>                                        bash in the agent container
@@ -1601,6 +1770,7 @@ Usage: paddock <command> [args]
   list                                                list instances
   domains <name> list|add|rm|edit [domain...]         manage the instance allowlist
   packages <name> list|add|rm|edit [package...]       manage the instance's extra packages
+  settings <name> list|on|off [setting...]            turn tool settings on or off (e.g. remote-control)
   logs <name> [-f] [-n N] [--raw]                     proxy log of allowed/denied requests
   build <tool> [--version X] [--refresh]              build proxy, base and tool images
   tools                                               list available tools
@@ -1622,6 +1792,9 @@ main() {
     doctor) cmd_doctor "$@"; return ;;
     # For shell completion: no podman, no config dir created, no errors.
     __complete-tools) DATA_DIR=$(find_data_dir 2>/dev/null) || return 0; list_tools; return 0 ;;
+    __complete-settings) # <tool>
+      [[ ${1-} =~ $NAME_RE ]] || return 0
+      DATA_DIR=$(find_data_dir 2>/dev/null) || return 0; list_settings "$1"; return 0 ;;
   esac
   ((EUID != 0)) || die "run paddock as a normal user, not root"
   # Before init_config_dir: works without a data dir and must not recreate
@@ -1640,6 +1813,7 @@ main() {
     list|ls)  cmd_list "$@" ;;
     domains)  cmd_domains "$@" ;;
     packages) cmd_packages "$@" ;;
+    settings) cmd_settings "$@" ;;
     logs)     cmd_logs "$@" ;;
     build)    cmd_build "$@" ;;
     tools)    cmd_tools "$@" ;;

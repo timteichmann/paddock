@@ -1,5 +1,18 @@
 # Environment set in every Claude Code agent container (KEY=VALUE per line).
-# No telemetry, error reporting or update checks: only the allowlisted API
-# and login hosts are contacted.
-DISABLE_AUTOUPDATER=1
+# Settings (settings/<setting>.env) change it per instance.
+#
+# No telemetry, error reporting, surveys or updates: only the allowlisted API
+# and login hosts are contacted. The flags after the first are partly covered
+# by it, but stay off when a setting such as remote-control removes it.
 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+DISABLE_AUTOUPDATER=1
+# `claude update` refuses too: the version is the one `paddock build` pinned.
+DISABLE_UPDATES=1
+DISABLE_ERROR_REPORTING=1
+# /feedback uploads the session.
+DISABLE_FEEDBACK_COMMAND=1
+CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1
+# Artifacts publish content to claude.ai.
+CLAUDE_CODE_DISABLE_ARTIFACT=1
+# Fetched from GitHub, which is not allowlisted.
+CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1

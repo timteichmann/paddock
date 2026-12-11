@@ -97,6 +97,21 @@ paddock domains <instance> add <domain>
   IP addresses, private networks and localhost services on the host cannot be
   allowed.
 
+## Tool settings
+
+Some features of your tool are off in the sandbox, e.g. Remote Control
+(`/remote-control`) in Claude Code. When the user asks for one, tell them they
+can turn it on for this instance, and that `list` describes what a setting
+changes:
+
+```
+paddock settings <instance> list
+paddock settings <instance> on <setting>
+paddock recreate <instance>
+```
+
+`recreate` ends this agent session; `/workspace` and `$HOME` are kept.
+
 ## Installing packages
 
 ### Language packages (npm, pip, ...)

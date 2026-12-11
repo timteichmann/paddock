@@ -421,6 +421,36 @@ check_not "rm removes the instance image" podman image exists localhost/paddock-
 check_not "... and earlier untagged builds" bash -c "podman images -q --filter label=paddock.instance=t3 | grep -q ."
 rm -rf "$WS3"
 
+section "extra: per-instance settings"
+WS3=/tmp/pd-t3
+rm -rf "$WS3"
+check_not "create refuses an unknown setting" pd create claude t3 "$WS3" --settings no-such-setting
+check_not "... and creates no instance" test -e "$(cfg_dir)/instances/t3"
+check "create claude t3" pd create claude t3 "$WS3"
+check "settings list shows remote-control off" bash -c "'$PADDOCK' settings t3 list | grep -qE '^remote-control +off '"
+check "start t3" pd start t3
+check "nonessential traffic off by default" ax t3 sh -c 'test "$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" = 1'
+check_not "settings on of an unknown setting fails" pd settings t3 on no-such-setting
+check "settings on remote-control" pd settings t3 on remote-control
+check "settings list shows it on" bash -c "'$PADDOCK' settings t3 list | grep -qE '^remote-control +on '"
+check "start warns until recreate" bash -c "'$PADDOCK' start t3 2>&1 | grep -q 'settings of .t3. changed'"
+check "recreate t3" bash -c "'$PADDOCK' recreate t3 && '$PADDOCK' start t3"
+check_not "... no warning after recreate" bash -c "'$PADDOCK' start t3 2>&1 | grep -q 'settings of'"
+check_not "remote-control unsets CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" ax t3 sh -c 'env | grep -q ^CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='
+check_not "... and does not set DISABLE_TELEMETRY" ax t3 sh -c 'env | grep -q ^DISABLE_TELEMETRY='
+for v in DISABLE_AUTOUPDATER DISABLE_UPDATES DISABLE_ERROR_REPORTING DISABLE_FEEDBACK_COMMAND \
+         CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY CLAUDE_CODE_DISABLE_ARTIFACT \
+         CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL; do
+  check "... keeps $v=1" ax t3 sh -c "test \"\$$v\" = 1"
+done
+echo no-such-setting >>"$(cfg_dir)/instances/t3/settings.txt"
+check_not "recreate refuses a setting the tool does not offer" pd recreate t3
+check "... and leaves the containers in place" podman container exists pd-t3-agent
+check "settings off removes it" pd settings t3 off no-such-setting remote-control
+check "recreate t3 without settings" pd recreate t3
+check "rm t3" pd rm t3 --force
+rm -rf "$WS3"
+
 section "extra: stop when the last session ends"
 WS3=/tmp/pd-t3
 rm -rf "$WS3"
