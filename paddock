@@ -705,11 +705,11 @@ wait_proxy_ready() {
 # ------------------------------------------------------------------- git --
 
 # git on the host runs commands from .git/config (core.fsmonitor, core.pager,
-# filters, ...) and .git/hooks. Prints -v arguments that mount both read-only
-# in the agent, so it can commit but not change what host git runs. .git
-# itself is mounted too: a mount point cannot be renamed or replaced, so the
-# agent cannot swap in a different .git. A .git file (worktree, submodule) is
-# mounted read-only.
+# filters, ...) and .git/hooks. Prints podman arguments that mount both, and
+# .git/info, read-only in the agent, so it can commit but not change what
+# host git runs. .git itself is mounted too: a mount point cannot be renamed
+# or replaced, so the agent cannot swap in a different .git. A .git file
+# (worktree, submodule) is mounted read-only.
 git_mount_args() { # ws
   local ws=$1 g="$1/.git"
   if [[ -L $g ]]; then
@@ -725,6 +725,16 @@ git_mount_args() { # ws
     printf -- '-v\n%s:/workspace/.git:%s\n' "$g" "$(mount_opt bind)"
     printf -- '-v\n%s:/workspace/.git/config:%s\n' "$g/config" "$(mount_opt ro,bind)"
     printf -- '-v\n%s:/workspace/.git/hooks:%s\n' "$g/hooks" "$(mount_opt ro,bind)"
+    # info/exclude can hide files from git status, info/grafts rewrite the
+    # history git shows, info/attributes pick filter and diff drivers.
+    if [[ -L $g/info ]]; then
+      warn "$g/info is a symlink; it is not protected"
+    else
+      mkdir -p -- "$g/info"
+      printf -- '-v\n%s:/workspace/.git/info:%s\n' "$g/info" "$(mount_opt ro,bind)"
+      # repack (gc) would write info/refs, which only dumb HTTP serving needs.
+      printf -- '-e\n%s\n' GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=repack.updateServerInfo GIT_CONFIG_VALUE_0=false
+    fi
     # With extensions.worktreeConfig, git also reads .git/config.worktree.
     if git_worktree_config "$g"; then
       if [[ -L $g/config.worktree ]]; then
@@ -741,6 +751,25 @@ git_mount_args() { # ws
 # Parsed with grep: running host git on the workspace is what we guard against.
 git_worktree_config() {
   grep -qiE '^[[:space:]]*worktreeconfig[[:space:]]*=[[:space:]]*(true|yes|on|1)[[:space:]]*$' "$1/config" 2>/dev/null
+}
+
+# Checksum of objects/info/alternates in git dir $1, "none" without one.
+# git reads objects from the directories it names, also other repositories
+# on the host. It cannot be mounted read-only: the agent can rename
+# objects/info, which must stay writable for gc, and create a new one. So
+# start/stop compare it with the state when the containers were created.
+git_alternates_sum() {
+  local f=$1/objects/info/alternates
+  if [[ -e $f || -L $f ]]; then
+    sha256sum 2>/dev/null <"$f" | cut -d' ' -f1 | grep . || echo unreadable
+  else
+    echo none
+  fi
+}
+
+# Label $2 of instance $1's agent container (empty if missing).
+agent_label() {
+  podman container inspect --format "{{index .Config.Labels \"$2\"}}" "$(agent_ctr "$1")" 2>/dev/null || true
 }
 
 # Up to 5 nested .git entries (directories or files) below workspace $1,
@@ -787,7 +816,7 @@ protected_names() {
 # $3 = warn-only (stop), only warn.
 protect_check() { # name ws [warn-only]
   local name=$1 ws=$2 mode=${3-} e p label
-  label=$(podman container inspect --format '{{index .Config.Labels "paddock.protected"}}' "$(agent_ctr "$name")" 2>/dev/null || true)
+  label=$(agent_label "$name" paddock.protected)
   for e in ${TOOL[protect_paths]}; do
     p=${e%/}
     if [[ ,$label, == *",$p,"* ]]; then
@@ -814,11 +843,38 @@ git_warnings() { # name ws
     warn "nested git repositories in $ws ($nested): their config and hooks are writable by the agent, and git on the host runs them, also from 'git status' in $ws. See 'Git' in the paddock README before using git there"
   fi
   [[ -e $g || -L $g ]] || return 0
-  label=$(podman container inspect --format '{{index .Config.Labels "paddock.git"}}' "$(agent_ctr "$name")" 2>/dev/null || true)
+  label=$(agent_label "$name" paddock.git)
   if [[ $label != protected ]]; then
     warn "$g is not mounted read-only in '$name' (created after the instance?); run 'paddock recreate $name' to protect it"
   fi
   [[ -d $g ]] || return 0
+  if [[ $label == protected && $(agent_label "$name" paddock.git-info) != protected ]]; then
+    warn "$g/info is not mounted read-only in '$name' (created by an older paddock?); run 'paddock recreate $name' to protect it"
+  fi
+  # A planted rebase runs its exec lines on 'git rebase --continue' (also
+  # the Continue button of an editor). Linked worktrees rebase in their dir.
+  for d in "$g"/rebase-merge "$g"/worktrees/*/rebase-merge; do
+    if grep -qE '^[[:space:]]*(x|exec)([[:space:]]|$)' "$d/git-rebase-todo" 2>/dev/null; then
+      warn "$d/git-rebase-todo has exec lines; 'git rebase --continue' on the host runs them as commands. Check them, or run 'git rebase --abort'"
+    fi
+  done
+  # Replace refs make git log, show and diff on the host show other content
+  # than the commits that are pushed; grafts rewrite the history shown.
+  if [[ -n $(find "$g/refs/replace" -type f -print -quit 2>/dev/null) ]] \
+    || grep -q ' refs/replace/' "$g/packed-refs" 2>/dev/null; then
+    warn "$g has replace refs (refs/replace); git log, show and diff on the host can show other content than what is committed and pushed. Use 'git --no-replace-objects' or set core.useReplaceRefs=false, and check them"
+  fi
+  if [[ -e $g/info/grafts || -L $g/info/grafts ]]; then
+    warn "$g/info/grafts exists; git log on the host shows the history it rewrites, not the one that is pushed. Check it"
+  fi
+  if [[ $(git_alternates_sum "$g") != "$(agent_label "$name" paddock.git-alternates | grep . || echo none)" ]]; then
+    warn "$g/objects/info/alternates changed after the containers of '$name' were created; git on the host reads objects from the directories it names, also other repositories of yours, and a push can upload them. Check it; if you changed it yourself, run 'paddock recreate $name'"
+  fi
+  for d in objects objects/info refs; do
+    if [[ -L $g/$d ]]; then
+      warn "$g/$d is a symlink; git on the host reads and writes $d where it points. Check it before using git there"
+    fi
+  done
   # git reads config and hooks from the directory named in commondir.
   if [[ -e $g/commondir ]]; then
     warn "$g/commondir exists; git on the host reads config and hooks from the directory it names. Check it before using git there"
@@ -838,7 +894,7 @@ git_warnings() { # name ws
     fi
   done
   if git_worktree_config "$g"; then
-    label=$(podman container inspect --format '{{index .Config.Labels "paddock.git-worktree-config"}}' "$(agent_ctr "$name")" 2>/dev/null || true)
+    label=$(agent_label "$name" paddock.git-worktree-config)
     [[ $label == protected ]] \
       || warn "$g/config.worktree is not mounted read-only in '$name' (extensions.worktreeConfig set after the instance?); run 'paddock recreate $name'"
   fi
@@ -889,6 +945,8 @@ create_containers() {
   protv+=(--label "paddock.protected=$(printf '%s\n' "${protv[@]}" | protected_names)")
   ((${#gitv[@]})) && gitv+=(--label paddock.git=protected)
   [[ " ${gitv[*]} " == *":/workspace/.git/config.worktree:"* ]] && gitv+=(--label paddock.git-worktree-config=protected)
+  [[ " ${gitv[*]} " == *":/workspace/.git/info:"* ]] && gitv+=(--label paddock.git-info=protected)
+  [[ -d $ws/.git && ! -L $ws/.git ]] && gitv+=(--label "paddock.git-alternates=$(git_alternates_sum "$ws/.git")")
   local purl
   purl="http://$(proxy_ctr "$name"):$PROXY_PORT"
   podman create --name "$(agent_ctr "$name")" "${common[@]}" "${alimits[@]}" \
@@ -1219,6 +1277,21 @@ cmd_stop() {
   require_instance "$name"
   stop_instance "$name"
   info "instance '$name' stopped"
+}
+
+# The warnings of start/stop, on demand: run it before git or the tool on
+# the host while the agent may have changed the workspace. Exits 1 if any.
+cmd_check() {
+  (($# == 1)) || die "usage: paddock check <name>"
+  require_instance "$1"
+  local ws out
+  ws=$(verify_workspace "$1")
+  if ! out=$({ git_warnings "$1" "$ws"; load_tool "$(instance_tool "$1")"; protect_check "$1" "$ws" warn-only; } 2>&1) \
+    || [[ -n $out ]]; then
+    printf '%s\n' "$out" >&2
+    return 1
+  fi
+  info "no problems found in $ws"
 }
 
 cmd_attach() {
@@ -1765,6 +1838,7 @@ Usage: paddock <command> [args]
   attach <name> [--yolo] [-- tool args]               run the tool in /workspace
   shell <name>                                        bash in the agent container
   stop <name> | --all                                 stop agent and proxy
+  check <name>                                        check the workspace before using git on the host
   rm <name> [--force]                                 remove instance (workspace kept)
   recreate <name>                                     recreate containers (e.g. after build)
   list                                                list instances
@@ -1808,6 +1882,7 @@ main() {
     attach)   cmd_attach "$@" ;;
     shell)    cmd_shell "$@" ;;
     stop)     cmd_stop "$@" ;;
+    check)    cmd_check "$@" ;;
     rm)       cmd_rm "$@" ;;
     recreate) cmd_recreate "$@" ;;
     list|ls)  cmd_list "$@" ;;

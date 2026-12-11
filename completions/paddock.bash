@@ -48,7 +48,7 @@ _paddock() {
     words=("${COMP_WORDS[@]}") cword=$COMP_CWORD
   fi
 
-  local cmds="create start attach shell stop rm recreate list ls domains packages settings logs build tools doctor purge help version"
+  local cmds="create start attach shell stop check rm recreate list ls domains packages settings logs build tools doctor purge help version"
   if ((cword == 1)); then
     mapfile -t COMPREPLY < <(compgen -W "$cmds" -- "$cur")
     return
@@ -85,7 +85,7 @@ _paddock() {
         3) [[ $cur != -* ]] && { compopt -o filenames 2>/dev/null
              mapfile -t COMPREPLY < <(compgen -d -- "$cur"); return; } ;;
       esac ;;
-    start|shell|recreate)
+    start|shell|recreate|check)
       ((n == 1)) && list=$(_paddock_instances) ;;
     stop)
       opts="--all"
