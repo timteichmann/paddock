@@ -53,9 +53,11 @@ telemetry, error reporting or update checks), so only the allowlisted API and
 login hosts are contacted. `share/tools/claude/env` also turns off on their
 own: updates (`DISABLE_AUTOUPDATER`, `DISABLE_UPDATES`; `claude update`
 refuses too), error reporting, `/feedback` (it uploads the session) and the
-feedback survey, Artifacts (they publish to claude.ai) and the official
-plugin marketplace's automatic install. The `remote-control`
-[setting](#per-instance-settings) relaxes this for one instance.
+feedback survey, claude.ai connectors (`ENABLE_CLAUDEAI_MCP_SERVERS=false`, see
+below), Artifacts (they publish to claude.ai) and the official plugin
+marketplace's automatic install. The `remote-control` and
+`claude-ai-connectors` [settings](#per-instance-settings) relax this for one
+instance.
 Arch is rolling, but podman reuses cached layers until the `archlinux:latest`
 image itself changes; `paddock build <tool> --refresh` rebuilds every layer
 with current packages. Run `paddock recreate <name>` afterwards.
@@ -283,6 +285,11 @@ Claude Code settings:
   Claude Code then also sends its telemetry. Requests to allowlisted hosts
   (`api.anthropic.com`) go through; others, e.g. to Datadog, are denied by the
   proxy and show up in `paddock logs`.
+- `claude-ai-connectors`: loads the connectors of your claude.ai account
+  (Gmail, Google Drive, Slack, ...). They run through the allowlisted API
+  host, so the agent can read and send data through them whatever the
+  instance's allowlist says. Connectors whose server is on another host also
+  need that host allowlisted.
 
 ### Agent instructions
 

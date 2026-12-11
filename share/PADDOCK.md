@@ -100,7 +100,7 @@ paddock domains <instance> add <domain>
 ## Tool settings
 
 Some features of your tool are off in the sandbox, e.g. Remote Control
-(`/remote-control`) in Claude Code. When the user asks for one, tell them they
+(`/remote-control`) and claude.ai connectors in Claude Code. When the user asks for one, tell them they
 can turn it on for this instance, and that `list` describes what a setting
 changes:
 
