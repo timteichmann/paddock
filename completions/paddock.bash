@@ -29,6 +29,16 @@ _paddock_instance_packages() { # name
   [[ -f $f ]] && sed -e 's/#.*//' "$f" | tr -s '[:space:]' '\n' | sed '/^$/d'
 }
 
+_paddock_instance_settings() { # name
+  local f="${XDG_CONFIG_HOME:-$HOME/.config}/paddock/instances/$1/settings.txt"
+  [[ -f $f ]] && sed -e 's/#.*//' "$f" | tr -s '[:space:]' '\n' | sed '/^$/d'
+}
+
+_paddock_tool_settings() { # name
+  local t f="${XDG_CONFIG_HOME:-$HOME/.config}/paddock/instances/$1/tool"
+  [[ -f $f ]] && t=$(<"$f") && "${COMP_WORDS[0]}" __complete-settings "$t" 2>/dev/null
+}
+
 _paddock() {
   local cur prev words cword
   if declare -F _init_completion >/dev/null; then
@@ -38,7 +48,7 @@ _paddock() {
     words=("${COMP_WORDS[@]}") cword=$COMP_CWORD
   fi
 
-  local cmds="create start attach shell stop rm recreate list ls domains packages logs build tools doctor purge help version"
+  local cmds="create start attach shell stop rm recreate list ls domains packages settings logs build tools doctor purge help version"
   if ((cword == 1)); then
     mapfile -t COMPREPLY < <(compgen -W "$cmds" -- "$cur")
     return
@@ -53,7 +63,7 @@ _paddock() {
     w=${words[i]}
     case $w in
       --) break ;;
-      -n|--tail|--domains|--packages|--version) ((i++)); continue ;;
+      -n|--tail|--domains|--packages|--settings|--version) ((i++)); continue ;;
       -*) continue ;;
     esac
     args+=("$w")
@@ -63,13 +73,13 @@ _paddock() {
   for ((i = 2; i < cword; i++)); do [[ ${words[i]} == -- ]] && return; done
 
   case $prev in
-    -n|--tail|--domains|--packages|--version) return ;;
+    -n|--tail|--domains|--packages|--settings|--version) return ;;
   esac
 
   local opts="" list=""
   case $cmd in
     create)
-      opts="--domains --packages"
+      opts="--domains --packages --settings"
       case $n in
         1) list=$(_paddock_tools) ;;
         3) [[ $cur != -* ]] && { compopt -o filenames 2>/dev/null
@@ -103,6 +113,16 @@ _paddock() {
         2) list="list add rm edit" ;;
         *) [[ ${args[1]} == rm ]] && list=$(_paddock_instance_packages "${args[0]}" \
              | grep -vxF -f <(printf '%s\n' "${args[@]:2}") ) ;;
+      esac ;;
+    settings)
+      case $n in
+        1) list=$(_paddock_instances) ;;
+        2) list="list on off" ;;
+        *) case ${args[1]} in
+             on)  list=$(_paddock_tool_settings "${args[0]}") ;;
+             off) list=$(_paddock_instance_settings "${args[0]}") ;;
+           esac
+           list=$(grep -vxF -f <(printf '%s\n' "${args[@]:2}") <<<"$list") ;;
       esac ;;
     build)
       opts="--version --refresh"

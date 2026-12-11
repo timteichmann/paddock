@@ -48,9 +48,16 @@ All images are built from `archlinux:latest`, whatever distro the host runs:
 - `paddock-inst:<name>`: only for instances with
   [extra packages](#per-instance-packages): the tool image plus those packages.
 
-Claude Code runs with `DISABLE_AUTOUPDATER=1` and
-`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` (no telemetry, error reporting
-or update checks), so only the allowlisted API and login hosts are contacted.
+Claude Code runs with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` (no
+telemetry, error reporting or update checks), so only the allowlisted API and
+login hosts are contacted. `share/tools/claude/env` also turns off on their
+own: updates (`DISABLE_AUTOUPDATER`, `DISABLE_UPDATES`; `claude update`
+refuses too), error reporting, `/feedback` (it uploads the session) and the
+feedback survey, claude.ai connectors (`ENABLE_CLAUDEAI_MCP_SERVERS=false`, see
+below), Artifacts (they publish to claude.ai) and the official plugin
+marketplace's automatic install. The `remote-control` and
+`claude-ai-connectors` [settings](#per-instance-settings) relax this for one
+instance.
 Arch is rolling, but podman reuses cached layers until the `archlinux:latest`
 image itself changes; `paddock build <tool> --refresh` rebuilds every layer
 with current packages. Run `paddock recreate <name>` afterwards.
@@ -121,7 +128,7 @@ own home volume `pd-web-home` and survives `stop`/`start` and `recreate`
 
 | Command | |
 | --- | --- |
-| `create <tool> <name> <path> [--domains d1,d2] [--packages p1,p2]` | create (not started). The tool is fixed for the instance. Refuses some paths, see [Workspace paths](#workspace-paths) |
+| `create <tool> <name> <path> [--domains d1,d2] [--packages p1,p2] [--settings s1,s2]` | create (not started). The tool is fixed for the instance. Refuses some paths, see [Workspace paths](#workspace-paths) |
 | `start <name>` / `stop <name>` | idempotent; proxy first, then agent. An instance started with `start` keeps running until `stop` |
 | `stop --all` | stops every running instance |
 | `attach <name> [--yolo] [-- tool args]` | runs the tool's command; starts the instance if needed, see [Stopping](#stopping). `--yolo` adds the tool's `yolo_args` (for Claude Code `--dangerously-skip-permissions`) and prints a warning |
@@ -131,6 +138,7 @@ own home volume `pd-web-home` and survives `stop`/`start` and `recreate`
 | `list` | name, state, tool, number of extra domains and packages, workspace |
 | `domains <name> list\|add\|rm\|edit` | live reload via `squid -k reconfigure`, no restarts |
 | `packages <name> list\|add\|rm\|edit` | extra pacman packages for this instance, see [Per-instance packages](#per-instance-packages). Takes effect on `recreate` |
+| `settings <name> list\|on\|off` | tool settings for this instance, e.g. `remote-control`, see [Per-instance settings](#per-instance-settings). Takes effect on `recreate` |
 | `logs <name> [-f] [-n N] [--raw]` | `TIME ALLOWED/DENIED METHOD host:port (squid-code status)` |
 | `build <tool> [--version X] [--refresh]` | builds proxy, base and tool image. Without `--version`, the latest version of the tool's npm package is resolved and pinned. `--refresh` rebuilds without the layer cache, to pick up current Arch packages |
 | `tools` | available tools, their built version and where their definition comes from |
@@ -175,6 +183,7 @@ share/
     Containerfile             FROM paddock-base; installs the tool (build arg TOOL_VERSION)
     domains.txt               domains every instance of this tool may reach
     env                       environment set in the agent container (KEY=VALUE)
+    settings/<setting>.env    environment changes of a setting (see below)
 ```
 
 Your own files live in the config directory. A file there at the same relative
@@ -196,6 +205,7 @@ new directory `~/.config/paddock/tools/<tool>/` with a `tool.conf` and a
     workspace                 absolute host path
     domains.txt               per-instance extra domains
     packages.txt              per-instance extra pacman packages (see below)
+    settings.txt              tool settings that are on for this instance (see below)
     proxy/                    generated: squid.conf + allowlist.txt (mounted read-only into the proxy)
     session.lock              held by running attach/shell sessions
     keep-running              present while an instance started with `paddock start` runs
@@ -243,6 +253,43 @@ paddock packages game list|rm|edit
   starting with `-` or `.`). For AUR packages or anything else, override the
   tool's Containerfile (see [Files](#files)); that applies to all instances of
   the tool.
+
+### Per-instance settings
+
+Some tool features need more than the defaults allow. A tool offers them as
+settings, which are off unless you turn them on for an instance:
+
+```bash
+paddock settings web list               # settings of the instance's tool, on/off, description
+paddock settings web on remote-control
+paddock recreate web                    # the environment is set when containers are created
+paddock settings web off remote-control
+paddock create claude web ~/src/web --settings remote-control
+```
+
+- A setting is a file `tools/<tool>/settings/<setting>.env` with `KEY=VALUE`
+  lines that are applied over `tools/<tool>/env`; an empty value removes the
+  variable. Its first comment line is the description `list` shows. Add your
+  own, or override a shipped one, in `~/.config/paddock/tools/<tool>/settings/`
+  (see [Files](#files)).
+- Changes take effect on `paddock recreate <name>`; `start` and `attach` warn
+  while the settings and the containers differ. The agent cannot change them.
+
+Claude Code settings:
+
+- `remote-control`: lets you use `/remote-control`. Remote Control needs
+  Claude Code's feature flags, which Claude Code turns off when
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_TELEMETRY` or
+  `DO_NOT_TRACK` is set. The setting removes
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`; the other defaults above stay.
+  Claude Code then also sends its telemetry. Requests to allowlisted hosts
+  (`api.anthropic.com`) go through; others, e.g. to Datadog, are denied by the
+  proxy and show up in `paddock logs`.
+- `claude-ai-connectors`: loads the connectors of your claude.ai account
+  (Gmail, Google Drive, Slack, ...). They run through the allowlisted API
+  host, so the agent can read and send data through them whatever the
+  instance's allowlist says. Connectors whose server is on another host also
+  need that host allowlisted.
 
 ### Agent instructions
 
