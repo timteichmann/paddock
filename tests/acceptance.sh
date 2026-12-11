@@ -421,6 +421,59 @@ check_not "rm removes the instance image" podman image exists localhost/paddock-
 check_not "... and earlier untagged builds" bash -c "podman images -q --filter label=paddock.instance=t3 | grep -q ."
 rm -rf "$WS3"
 
+section "extra: stop when the last session ends"
+WS3=/tmp/pd-t3
+rm -rf "$WS3"
+running() { [[ $(podman inspect --format '{{.State.Status}}' "pd-$1-agent" 2>/dev/null) == running ]]; }
+stopped() { ! running "$1" && [[ $(podman inspect --format '{{.State.Status}}' "pd-$1-proxy" 2>/dev/null) != running ]]; }
+# Processes in the agent that belong to a paddock session.
+session_procs() { ax "$1" bash -c 'grep -lzs "^PADDOCK_SESSION=" /proc/[0-9]*/environ' | wc -l; }
+has_session_procs() { (($(session_procs "$1") > 0)); }
+check "create claude t3" pd create claude t3 "$WS3"
+check "shell starts t3 and stops it when it ends" bash -c "'$PADDOCK' shell t3 </dev/null && $(declare -f running stopped); stopped t3"
+check "attach runs the tool" pd attach t3 -- --version
+check "... and stops t3 again" stopped t3
+check "the tool's exit status is passed on" bash -c "'$PADDOCK' shell t3 <<<'exit 7'; test \$? -eq 7"
+(sleep 20 | pd shell t3 >/dev/null 2>&1) &
+first=$!
+check "first session started t3" retry 20 running t3
+check "a second session ends" bash -c "'$PADDOCK' shell t3 </dev/null"
+check "... and leaves t3 running for the first" running t3
+wait "$first"
+check "the last session stops t3" stopped t3
+check "start t3" pd start t3
+check "a session ends" bash -c "'$PADDOCK' shell t3 </dev/null"
+check "... and t3 keeps running (started with start)" running t3
+# A hangup (terminal closed) ends the session's processes in the agent.
+fifo=$(mktemp -u); mkfifo "$fifo"; exec 7<>"$fifo"
+setsid "$PADDOCK" shell t3 <"$fifo" >/dev/null 2>&1 &
+hup=$!
+check "a session's shell runs in the agent" retry 20 has_session_procs t3
+kill -HUP -- "-$hup" 2>/dev/null
+check "a hangup ends the session" retry 20 bash -c "! kill -0 $hup 2>/dev/null"
+check_not "... and its processes in the agent" has_session_procs t3
+check "... and t3 keeps running (started with start)" running t3
+exec 7>&-; rm -f "$fifo"
+check "stop t3" pd stop t3
+mkfifo "$fifo"; exec 7<>"$fifo"
+setsid "$PADDOCK" shell t3 <"$fifo" >/dev/null 2>&1 &
+hup=$!
+check "shell started t3" retry 20 running t3
+kill -HUP -- "-$hup" 2>/dev/null
+check "a hangup of the last session stops t3" retry 20 bash -c "$(declare -f running stopped); stopped t3"
+exec 7>&-; rm -f "$fifo"
+others=$(other_instances "$T2" t3 | paste -sd' ')
+if [[ -n $others ]]; then
+  skip "stop --all: other paddock instances exist ($others)"
+else
+  check "start t3" pd start t3
+  check "stop --all" pd stop --all
+  check "... stops t3 and $T2" bash -c "$(declare -f running stopped); stopped t3 && stopped $T2"
+  check "start $T2 again" pd start "$T2"
+fi
+check "rm t3" pd rm t3 --force
+rm -rf "$WS3"
+
 section "extra: purge"
 # purge removes *all* instances of this user, so it only runs when no
 # instances other than the test's own exist.

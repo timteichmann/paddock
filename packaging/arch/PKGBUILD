@@ -18,7 +18,7 @@ pkgdesc='Isolated coding-agent instances on rootless Podman, with a per-instance
 arch=('any')
 url='https://github.com/timteichmann/paddock'
 license=('GPL-2.0-or-later')
-depends=('bash' 'coreutils' 'curl' 'findutils' 'gawk' 'grep' 'netavark' 'podman>=4.4' 'sed' 'shadow')
+depends=('bash' 'coreutils' 'curl' 'findutils' 'gawk' 'grep' 'netavark' 'podman>=4.4' 'sed' 'shadow' 'util-linux')
 optdepends=('bash-completion: tab completion for paddock')
 makedepends=('git')
 install=paddock.install

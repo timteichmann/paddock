@@ -110,6 +110,7 @@ load_config() {
   [[ -z ${CFG[agents_md]} ]] \
     || warn "config: agents_md is no longer used (paddock does not write AGENTS.md into workspaces); remove it from $CONFIG_DIR/config"
   [[ ${CFG[relabel]-} =~ ^[zZ]?$ ]] || die "config: relabel must be empty, 'z' or 'Z'"
+  [[ ${CFG[stop_on_exit]-} =~ ^(yes|no)$ ]] || die "config: stop_on_exit must be 'yes' or 'no'"
   local k
   for k in agent_pids_limit proxy_pids_limit; do
     [[ ${CFG[$k]-} =~ ^[0-9]*$ ]] || die "config: $k must be a number or empty"
@@ -766,6 +767,7 @@ create_containers() {
 
   local -a common=(
     --label "$LABEL_KEY=$name"
+    --init --stop-timeout 5
     --userns=keep-id --user "$uid:$gid"
     --cap-drop=ALL
     --security-opt=no-new-privileges
@@ -800,7 +802,6 @@ create_containers() {
     --network "$(int_net "$name")" \
     --dns=none \
     --add-host "$(proxy_ctr "$name"):$ip" \
-    --init \
     -v "$(home_vol "$name"):/home/agent:U" \
     -v "$ws:/workspace:$(mount_opt bind)" \
     "${gitv[@]}" \
@@ -835,6 +836,8 @@ start_instance() {
   load_tool "$(instance_tool "$name")"
   protect_check "$name" "$ws"
   packages_warning "$name"
+  # A start by attach/shell: the instance stops again with its last session.
+  { ctr_running "$pc" && ctr_running "$ac"; } || rm -f -- "$(keep_marker "$name")"
   if ! ctr_running "$pc"; then
     generate_proxy_config "$name"
     local since; since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -850,6 +853,89 @@ packages_warning() {
   load_packages "$1" pkgs
   [[ $(object_label "$(agent_ctr "$1")" paddock.packages) == "$(IFS=,; printf '%s' "${pkgs[*]}")" ]] \
     || warn "the packages of '$1' changed; run 'paddock recreate $1' to use them"
+}
+
+# Marker of an instance started with `paddock start`: it keeps running after
+# the last attach/shell session ends. Removed when the instance stops, and when
+# attach/shell start it.
+keep_marker() { printf '%s/keep-running' "$(instance_dir "$1")"; }
+
+# Opens instance $1's session lock on fd 9 and takes it shared ($2 = -s) or
+# exclusive (-x). attach/shell hold it shared while their session runs; ending
+# a session tries to take it exclusive, which only succeeds when no other
+# session holds it. Commands run while it is open must close it (9>&-), or a
+# process that outlives paddock (e.g. podman's conmon) would hold the lock
+# forever. A fixed fd, since bash does not restore an fd closed with
+# {var}>&- after the command, which would release the lock.
+session_lock() {
+  need_cmd flock
+  exec 9>>"$(instance_dir "$1")/session.lock"
+  flock "$2" 9
+}
+
+# Stops instance $1's containers (agent first) and prints the reminders.
+stop_instance() {
+  local name=$1 c
+  for c in "$(agent_ctr "$name")" "$(proxy_ctr "$name")"; do
+    ctr_exists "$c" && podman stop -t 5 "$c" >/dev/null
+  done
+  rm -f -- "$(keep_marker "$name")"
+  if [[ -f $(instance_dir "$name")/workspace ]]; then
+    local ws; ws=$(<"$(instance_dir "$name")/workspace")
+    git_warnings "$name" "$ws"
+    load_tool "$(instance_tool "$name")"
+    protect_check "$name" "$ws" warn-only
+  fi
+}
+
+# Sends SIGHUP to every process in agent container $1 that runs with
+# PADDOCK_SESSION=$2, like a terminal hangup: a tool must not keep running
+# without its terminal.
+hangup_session() {
+  # shellcheck disable=SC2016  # expanded by bash in the container
+  podman exec "$1" bash -c 'for p in /proc/[0-9]*; do
+      grep -qzx "PADDOCK_SESSION=$1" "$p/environ" 2>/dev/null && kill -HUP "${p#/proc/}" 2>/dev/null
+    done; true' _ "$2" </dev/null >/dev/null 2>&1 || true
+}
+
+# Runs command $2... in instance $1's agent container as an interactive
+# session: starts the instance if needed and, with stop_on_exit=yes, stops it
+# again when the last session ends, unless it was started with `paddock start`.
+run_session() {
+  local name=$1; shift
+  local ac; ac=$(agent_ctr "$name")
+  session_lock "$name" -s
+  start_instance "$name" 9>&-
+  local TTY_FLAG; set_tty_flag
+  local -a tenvs; mapfile -t tenvs < <(term_env_args "$ac" 9>&-)
+  local sid; sid=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+  # podman runs in the background so that the traps run at once, not when it
+  # exits. A background job's stdin would be /dev/null, hence the copy.
+  local sig="" rc=0 pid
+  trap 'sig=HUP' HUP; trap 'sig=INT' INT; trap 'sig=TERM' TERM
+  exec 8<&0
+  podman exec "$TTY_FLAG" -w /workspace "${tenvs[@]}" -e "PADDOCK_SESSION=$sid" \
+    "$ac" "$@" <&8 8<&- 9>&- &
+  pid=$!
+  exec 8<&-
+  # A signal interrupts wait: end the session, then wait for podman again.
+  until wait "$pid"; rc=$?; ! kill -0 "$pid" 2>/dev/null; do
+    hangup_session "$ac" "$sid" 9>&-
+  done
+  trap '' HUP INT TERM
+  if [[ -n $sig ]]; then
+    # Also when podman died of the signal first. After a hangup the terminal
+    # is gone, and writing to it would fail.
+    [[ $sig == HUP ]] && exec </dev/null >/dev/null 2>&1
+    hangup_session "$ac" "$sid" 9>&-
+    rc=$((128 + $(kill -l "$sig")))
+  fi
+  if [[ ${CFG[stop_on_exit]} == yes && ! -e $(keep_marker "$name") ]] && ctr_running "$ac" \
+     && flock -x -n 9 && [[ ! -e $(keep_marker "$name") ]]; then
+    stop_instance "$name" 9>&-
+    info "instance '$name' stopped (last session ended)" || true
+  fi
+  return "$rc"
 }
 
 # Sets TTY_FLAG for podman exec. Not a $(...) helper: inside command
@@ -983,22 +1069,37 @@ cmd_recreate() {
 cmd_start() {
   (($# == 1)) || die "usage: paddock start <name>"
   require_instance "$1"
-  start_instance "$1"
+  # Under the session lock, so that a session ending meanwhile does not stop
+  # the instance again.
+  session_lock "$1" -s
+  start_instance "$1" 9>&-
+  : >"$(keep_marker "$1")"
   info "instance '$1' is running"
 }
 
 cmd_stop() {
-  (($# == 1)) || die "usage: paddock stop <name>"
-  local name=$1 c; require_instance "$name"
-  for c in "$(agent_ctr "$name")" "$(proxy_ctr "$name")"; do
-    ctr_exists "$c" && podman stop -t 5 "$c" >/dev/null
+  local all=0 name="" n
+  while (($#)); do
+    case $1 in
+      -a|--all) all=1 ;;
+      -*) die "unknown option '$1'" ;;
+      *) [[ -z $name ]] || die "unexpected argument '$1'"; name=$1 ;;
+    esac
+    shift
   done
-  if [[ -f $(instance_dir "$name")/workspace ]]; then
-    local ws; ws=$(<"$(instance_dir "$name")/workspace")
-    git_warnings "$name" "$ws"
-    load_tool "$(instance_tool "$name")"
-    protect_check "$name" "$ws" warn-only
+  if ((all)); then
+    [[ -z $name ]] || die "usage: paddock stop <name> | --all"
+    for n in $(all_instance_names | sort -u); do
+      [[ $n =~ $NAME_RE ]] || continue
+      ctr_running "$(agent_ctr "$n")" || ctr_running "$(proxy_ctr "$n")" || continue
+      stop_instance "$n"
+      info "instance '$n' stopped"
+    done
+    return 0
   fi
+  [[ -n $name ]] || die "usage: paddock stop <name> | --all"
+  require_instance "$name"
+  stop_instance "$name"
   info "instance '$name' stopped"
 }
 
@@ -1019,25 +1120,17 @@ cmd_attach() {
   if ((yolo)); then
     [[ -n ${TOOL[yolo_args]} ]] || die "tool '${TOOL[name]}' has no --yolo mode (yolo_args is empty)"
     local -a yargs; read -r -a yargs <<<"${TOOL[yolo_args]}"
-    start_instance "$name"
     printf '\033[1;31mWARNING:\033[0m --yolo runs %s with %s.\n' "${TOOL[command]}" "${TOOL[yolo_args]}" >&2
     printf 'It will run commands and edit files in %s without asking.\n' "$(<"$(instance_dir "$name")/workspace")" >&2
     cargs=("${yargs[@]}" "${cargs[@]}")
-  else
-    start_instance "$name"
   fi
-  local TTY_FLAG; set_tty_flag
-  local -a tenvs; mapfile -t tenvs < <(term_env_args "$(agent_ctr "$name")")
-  exec podman exec "$TTY_FLAG" -w /workspace "${tenvs[@]}" "$(agent_ctr "$name")" "${TOOL[command]}" "${cargs[@]}"
+  run_session "$name" "${TOOL[command]}" "${cargs[@]}"
 }
 
 cmd_shell() {
   (($# == 1)) || die "usage: paddock shell <name>"
   require_instance "$1"
-  start_instance "$1"
-  local TTY_FLAG; set_tty_flag
-  local -a tenvs; mapfile -t tenvs < <(term_env_args "$(agent_ctr "$1")")
-  exec podman exec "$TTY_FLAG" -w /workspace "${tenvs[@]}" "$(agent_ctr "$1")" bash
+  run_session "$1" bash
 }
 
 cmd_rm() {
@@ -1429,6 +1522,9 @@ cmd_doctor() {
   if DATA_DIR=$(find_data_dir 2>/dev/null); then ok "data dir $DATA_DIR"
   else bad "data dir not found" "install with ./install.sh, or set PADDOCK_DATA_DIR"; fi
 
+  if command -v flock >/dev/null 2>&1; then ok "flock"
+  else bad "flock not found" "needed by attach and shell; install util-linux"; fi
+
   if command -v curl >/dev/null 2>&1; then ok "curl"
   else meh "curl not found" "needed by 'paddock build' without --version; install curl"; fi
 
@@ -1496,10 +1592,10 @@ Usage: paddock <command> [args]
 
   create <tool> <name> <path> [--domains d1,d2,...]   create an instance (not started)
          [--packages p1,p2,...]                       ... with extra pacman packages
-  start <name>                                        start proxy, then agent
+  start <name>                                        start proxy, then agent; keeps running
   attach <name> [--yolo] [-- tool args]               run the tool in /workspace
   shell <name>                                        bash in the agent container
-  stop <name>                                         stop agent and proxy
+  stop <name> | --all                                 stop agent and proxy
   rm <name> [--force]                                 remove instance (workspace kept)
   recreate <name>                                     recreate containers (e.g. after build)
   list                                                list instances
