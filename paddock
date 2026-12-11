@@ -1208,7 +1208,32 @@ cmd_create() {
 }
 
 cmd_recreate() {
-  (($# == 1)) || die "usage: paddock recreate <name>"
+  local all=0 name="" n nfail=0
+  while (($#)); do
+    case $1 in
+      -a|--all) all=1 ;;
+      -*) die "unknown option '$1'" ;;
+      *) [[ -z $name ]] || die "unexpected argument '$1'"; name=$1 ;;
+    esac
+    shift
+  done
+  if ((all)); then
+    [[ -z $name ]] || die "usage: paddock recreate <name> | --all"
+    # Only configured instances: leftovers without config cannot be recreated.
+    # Each in a subshell, so that one failure (die) does not skip the rest.
+    for n in "$INSTANCES_DIR"/*/; do
+      n=$(basename "$n")
+      [[ $n =~ $NAME_RE ]] || continue
+      (recreate_instance "$n") || { warn "could not recreate '$n'"; nfail=$((nfail + 1)); }
+    done
+    ((nfail == 0)) || die "$nfail instance(s) not recreated"
+    return 0
+  fi
+  [[ -n $name ]] || die "usage: paddock recreate <name> | --all"
+  recreate_instance "$name"
+}
+
+recreate_instance() {
   local name=$1 tool; require_instance "$name"
   tool=$(instance_tool "$name"); load_tool "$tool"; require_images "$tool"
   # Check and build before removing anything, so a refusal or a failed build
@@ -1840,7 +1865,7 @@ Usage: paddock <command> [args]
   stop <name> | --all                                 stop agent and proxy
   check <name>                                        check the workspace before using git on the host
   rm <name> [--force]                                 remove instance (workspace kept)
-  recreate <name>                                     recreate containers (e.g. after build)
+  recreate <name> | --all                             recreate containers (e.g. after build)
   list                                                list instances
   domains <name> list|add|rm|edit [domain...]         manage the instance allowlist
   packages <name> list|add|rm|edit [package...]       manage the instance's extra packages
