@@ -342,6 +342,25 @@ else
   ax t3 sh -c 'mkdir -p /workspace/.git/modules/m && echo "[core]" > /workspace/.git/modules/m/config' >/dev/null 2>&1
   check "stop warns about .git/modules" bash -c "'$PADDOCK' stop t3 2>&1 | grep -q '.git/modules has submodule'"
   rm -rf "$WS3/.git/modules"
+  pd start t3 >/dev/null 2>&1
+  check_not "agent cannot write .git/info/exclude" ax t3 sh -c 'echo f >> /workspace/.git/info/exclude'
+  check_not "agent cannot create .git/info/grafts" ax t3 touch /workspace/.git/info/grafts
+  check_not "agent cannot move .git/info aside" ax t3 mv /workspace/.git/info /workspace/.git/info-old
+  check "agent can still gc, without errors" bash -c "test -z \"\$(podman exec pd-t3-agent git -C /workspace gc -q 2>&1)\""
+  check "check finds nothing in a clean repository" pd check t3
+  ax t3 sh -c 'cd /workspace && mkdir -p .git/rebase-merge && echo "exec touch /tmp/x" > .git/rebase-merge/git-rebase-todo' >/dev/null 2>&1
+  check "check warns about exec in a rebase todo" bash -c "'$PADDOCK' check t3 2>&1 | grep -q 'git-rebase-todo has exec'"
+  check "check fails with a planted rebase" bash -c "! '$PADDOCK' check t3 >/dev/null 2>&1"
+  check "stop warns about exec in a rebase todo" bash -c "'$PADDOCK' stop t3 2>&1 | grep -q 'git-rebase-todo has exec'"
+  rm -rf "$WS3/.git/rebase-merge"
+  pd start t3 >/dev/null 2>&1
+  ax t3 sh -c 'cd /workspace && echo y > f && git commit -qam y && git replace HEAD HEAD~1' >/dev/null 2>&1
+  check "check warns about replace refs" bash -c "'$PADDOCK' check t3 2>&1 | grep -q 'replace refs'"
+  ax t3 git -C /workspace replace -d HEAD >/dev/null 2>&1
+  ax t3 sh -c 'echo /tmp/elsewhere > /workspace/.git/objects/info/alternates' >/dev/null 2>&1
+  check "check warns about a new alternates file" bash -c "'$PADDOCK' check t3 2>&1 | grep -q 'alternates changed'"
+  rm -f "$WS3/.git/objects/info/alternates"
+  check "check is clean again" pd check t3
   check "rm t3" pd rm t3 --force
   git -C "$WS3" config extensions.worktreeConfig true
   check "create claude t3 with extensions.worktreeConfig" pd create claude t3 "$WS3"

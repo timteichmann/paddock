@@ -131,6 +131,7 @@ own home volume `pd-web-home` and survives `stop`/`start` and `recreate`
 | `create <tool> <name> <path> [--domains d1,d2] [--packages p1,p2] [--settings s1,s2]` | create (not started). The tool is fixed for the instance. Refuses some paths, see [Workspace paths](#workspace-paths) |
 | `start <name>` / `stop <name>` | idempotent; proxy first, then agent. An instance started with `start` keeps running until `stop` |
 | `stop --all` | stops every running instance |
+| `check <name>` | the git and tool-settings warnings of `start`/`stop`, on demand: run it before git or the tool on the host while the agent works. Exits 1 if it warns, see [Git](#git) |
 | `attach <name> [--yolo] [-- tool args]` | runs the tool's command; starts the instance if needed, see [Stopping](#stopping). `--yolo` adds the tool's `yolo_args` (for Claude Code `--dangerously-skip-permissions`) and prints a warning |
 | `shell <name>` | bash in the agent as the unprivileged user |
 | `rm <name> [--force]` | removes containers, networks, home volume and config. Never touches the workspace |
@@ -341,12 +342,14 @@ diffs and history in `/workspace`.
 
 git on the host runs commands configured in `.git/config` (e.g.
 `core.fsmonitor`, `core.pager`, diff and filter drivers) and `.git/hooks`. So
-that the agent cannot set these, paddock mounts `.git/config` and `.git/hooks`
-read-only in the instance if the workspace has a `.git` directory when the
-containers are created. The agent can still commit, branch, merge and rebase;
-commands that write `.git/config` (`git config`, `git remote add`, setting an
-upstream) fail inside the instance. A `.git` file (worktree, submodule) is
-mounted read-only as a whole.
+that the agent cannot set these, paddock mounts `.git/config`, `.git/hooks`
+and `.git/info` read-only in the instance if the workspace has a `.git`
+directory when the containers are created. `.git/info` holds `exclude` (hides
+files from `git status`), `grafts` (rewrites the history git shows) and
+`attributes`. The agent can still commit, branch, merge, rebase and run
+`gc`; commands that write `.git/config` (`git config`, `git remote add`,
+setting an upstream) or `.git/info` (`git sparse-checkout`) fail inside the
+instance. A `.git` file (worktree, submodule) is mounted read-only as a whole.
 
 - If the repository is created after the instance (`git init` or `git clone`
   inside it), run `paddock recreate <name>`; `start` and `stop` remind you.
@@ -357,6 +360,48 @@ mounted read-only as a whole.
   visible in the instance after `paddock recreate <name>`.
 - With `extensions.worktreeConfig` set, `.git/config.worktree` is mounted
   read-only as well (created empty if missing).
+
+The rest of `.git` stays writable, because commits need it. What the agent
+can do there, and what paddock checks at `start` and `stop`, and on demand
+with `paddock check <name>` (exits 1 if it warns):
+
+- **A planted rebase runs commands.** The agent can create
+  `.git/rebase-merge/` by hand with `exec` lines in `git-rebase-todo`.
+  `git status` on the host then shows a rebase in progress, and
+  `git rebase --continue` (or an editor's Continue button) runs those lines
+  with your permissions. paddock warns about `exec` lines; check them or run
+  `git rebase --abort`.
+- **Replace refs** (`refs/replace/*`) make `git log`, `git show` and
+  `git diff` on the host show other content than the commits that are
+  pushed. paddock warns when there are any; `git --no-replace-objects` or
+  `core.useReplaceRefs=false` shows the real content.
+- **`objects/info/alternates`** makes git on the host read objects from other
+  directories, including your other repositories; a push can then upload
+  their content. It cannot be mounted read-only (the agent could rename
+  `objects/info`, which `gc` writes to), so paddock records it when the
+  containers are created and warns when it changes. If you change it
+  yourself, run `paddock recreate <name>`.
+- **Symlinked `objects`, `objects/info` or `refs`** make git on the host
+  read and write elsewhere; paddock warns about them.
+- **Refs and history are the agent's.** It can move any branch or tag, and
+  also the remote-tracking refs (`origin/main`), so that `git status`
+  ("ahead by 1") or `git log origin/main..` show fewer commits than a push
+  sends. Run `git fetch` before you review (it resets the remote-tracking
+  refs), and check what a push sends with `git push --dry-run` or
+  `git log <remote>/<branch>..<branch>` after the fetch. Reflogs can be
+  rewritten too.
+
+Settings for git on the host (`~/.gitconfig`) that take away more of this:
+
+```ini
+[core]
+    useReplaceRefs = false   # ignore refs/replace in log, show and diff
+[log]
+    mailmap = false          # the workspace's .mailmap cannot disguise authors
+```
+
+Left over: stale lock files (`index.lock` and the like) only block git on
+the host; crafted objects or an index could only harm through a bug in git.
 
 **Nested repositories are not protected.** The agent can create a repository
 in a subdirectory (or change a submodule's `.git` file or `.git/modules/*`)
@@ -401,7 +446,7 @@ Code `.claude/` and `.mcp.json`.
 ## How isolation works
 
 - **Filesystem:** only the workspace is bind-mounted (`/workspace`), with
-  `.git/config` and `.git/hooks` read-only (see [Git](#git)), and the tool's
+  `.git/config`, `.git/hooks` and `.git/info` read-only (see [Git](#git)), and the tool's
   project settings read-only (see
   [Tool settings in the workspace](#tool-settings-in-the-workspace)). Home is a
   per-instance named volume, so one instance cannot plant hooks or settings in
