@@ -9,3 +9,6 @@ proxy_pids_limit=256
 # SELinux relabel flag for bind mounts: empty (hosts without SELinux), z or Z
 # (Fedora and other SELinux-enforcing hosts).
 relabel=
+# Stop an instance that attach or shell started when its last session ends
+# (yes/no). An instance started with `paddock start` keeps running.
+stop_on_exit=yes

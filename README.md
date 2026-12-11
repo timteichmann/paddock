@@ -25,7 +25,7 @@ Any Linux distribution with:
   your distribution's package manager, see Podman's
   [installation guide](https://podman.io/docs/installation)
 - `newuidmap`/`newgidmap` and subuid/subgid entries for your user
-- bash ≥ 4.4 and curl
+- bash ≥ 4.4, curl and flock (util-linux)
 - for the resource limits: cgroup v2 with the memory, cpu and pids controllers
   delegated to your user (the systemd default on current distributions)
 
@@ -122,8 +122,9 @@ own home volume `pd-web-home` and survives `stop`/`start` and `recreate`
 | Command | |
 | --- | --- |
 | `create <tool> <name> <path> [--domains d1,d2] [--packages p1,p2]` | create (not started). The tool is fixed for the instance. Refuses some paths, see [Workspace paths](#workspace-paths) |
-| `start <name>` / `stop <name>` | idempotent; proxy first, then agent |
-| `attach <name> [--yolo] [-- tool args]` | runs the tool's command. `--yolo` adds the tool's `yolo_args` (for Claude Code `--dangerously-skip-permissions`) and prints a warning |
+| `start <name>` / `stop <name>` | idempotent; proxy first, then agent. An instance started with `start` keeps running until `stop` |
+| `stop --all` | stops every running instance |
+| `attach <name> [--yolo] [-- tool args]` | runs the tool's command; starts the instance if needed, see [Stopping](#stopping). `--yolo` adds the tool's `yolo_args` (for Claude Code `--dangerously-skip-permissions`) and prints a warning |
 | `shell <name>` | bash in the agent as the unprivileged user |
 | `rm <name> [--force]` | removes containers, networks, home volume and config. Never touches the workspace |
 | `recreate <name>` | *(extra)* recreates containers, e.g. after `build` of a new version. Keeps the home volume (login) |
@@ -135,6 +136,17 @@ own home volume `pd-web-home` and survives `stop`/`start` and `recreate`
 | `tools` | available tools, their built version and where their definition comes from |
 | `purge [--force] [--keep-images]` | removes everything paddock created for your user: all instances (containers, networks, home volumes incl. logins, also ones whose config is gone), the `localhost/paddock-*` images and the config dir (`--keep-images` keeps the proxy, base and tool images; instance images go with their instance). Lists it all and asks first. Never touches workspaces. Run it before uninstalling |
 | `doctor` | checks the host (Podman version, rootless, netavark, subuid/subgid, cgroup delegation, SELinux relabel) and prints distro-specific fixes. Exits non-zero if something required is missing |
+
+### Stopping
+
+An instance that `attach` or `shell` started stops again when its last
+`attach`/`shell` session ends, so no containers are left running (a running
+rootless container can delay the host's shutdown). Closing the terminal ends
+the session too: the tool gets a hangup, as in a local terminal. Sessions of
+the same instance can run side by side; only the last one stops it. An
+instance started with `paddock start` keeps running until `paddock stop`. Set
+`stop_on_exit=no` in `~/.config/paddock/config` to keep instances running
+after their sessions.
 
 `attach` and `shell` pass your terminal's `TERM` and `COLORTERM` into the
 instance, so Claude Code shows full colors. If the agent image has no terminfo
@@ -185,6 +197,8 @@ new directory `~/.config/paddock/tools/<tool>/` with a `tool.conf` and a
     domains.txt               per-instance extra domains
     packages.txt              per-instance extra pacman packages (see below)
     proxy/                    generated: squid.conf + allowlist.txt (mounted read-only into the proxy)
+    session.lock              held by running attach/shell sessions
+    keep-running              present while an instance started with `paddock start` runs
 ```
 
 An instance's allowlist is `domains.txt` + `tools/<tool>/domains.txt` +
@@ -193,7 +207,8 @@ source.
 
 `config` settings (empty value disables a limit): `agent_memory=4g`,
 `agent_cpus=8`, `agent_pids_limit=2048`, `proxy_memory=256m`, `proxy_cpus=0.5`,
-`proxy_pids_limit=256`, `relabel=` (`z`/`Z` on SELinux hosts). Limit and `env` changes take effect
+`proxy_pids_limit=256`, `relabel=` (`z`/`Z` on SELinux hosts),
+`stop_on_exit=yes` (see [Stopping](#stopping)). Limit and `env` changes take effect
 on `paddock recreate <name>`.
 
 ### Per-instance packages

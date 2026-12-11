@@ -75,7 +75,10 @@ _paddock() {
         3) [[ $cur != -* ]] && { compopt -o filenames 2>/dev/null
              mapfile -t COMPREPLY < <(compgen -d -- "$cur"); return; } ;;
       esac ;;
-    start|stop|shell|recreate)
+    start|shell|recreate)
+      ((n == 1)) && list=$(_paddock_instances) ;;
+    stop)
+      opts="--all"
       ((n == 1)) && list=$(_paddock_instances) ;;
     attach)
       opts="--yolo --"
