@@ -287,6 +287,15 @@ section "extra: create without --domains, recreate"
 check "create claude t3 /tmp/pd-t1/sub (no --domains)" pd create claude t3 "$WS1/sub"
 check "start t3" pd start t3
 check "recreate t3 keeps working" bash -c "'$PADDOCK' recreate t3 && '$PADDOCK' start t3"
+check_not "recreate refuses a name with --all" pd recreate t3 --all
+check_not "recreate refuses an unknown option" pd recreate --bogus
+others=$(other_instances "$T2" t3 | paste -sd' ')
+if [[ -n $others ]]; then
+  skip "recreate --all: other paddock instances exist ($others)"
+else
+  check "recreate --all" pd recreate --all
+  check "... start t3 and $T2 again" bash -c "'$PADDOCK' start t3 && '$PADDOCK' start '$T2'"
+fi
 check "rm t3" pd rm t3 --force
 
 section "extra: agent instructions (PADDOCK.md)"

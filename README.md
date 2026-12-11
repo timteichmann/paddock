@@ -136,6 +136,7 @@ own home volume `pd-web-home` and survives `stop`/`start` and `recreate`
 | `shell <name>` | bash in the agent as the unprivileged user |
 | `rm <name> [--force]` | removes containers, networks, home volume and config. Never touches the workspace |
 | `recreate <name>` | *(extra)* recreates containers, e.g. after `build` of a new version. Keeps the home volume (login) |
+| `recreate --all` | recreates every instance; continues past failures and exits 1 if any. Like `recreate <name>`, it ends running sessions and leaves the instances stopped |
 | `list` | name, state, tool, number of extra domains and packages, workspace |
 | `domains <name> list\|add\|rm\|edit` | live reload via `squid -k reconfigure`, no restarts |
 | `packages <name> list\|add\|rm\|edit` | extra pacman packages for this instance, see [Per-instance packages](#per-instance-packages). Takes effect on `recreate` |
