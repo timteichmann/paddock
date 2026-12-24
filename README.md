@@ -304,6 +304,12 @@ exact `paddock domains <instance> add ...` or `paddock packages <instance> add .
 command.
 The instance name comes from `$PADDOCK_INSTANCE`.
 
+It also has the agent ask you a few questions in its first session in a
+workspace: the commit message format, trailers and attribution, the author
+identity, and anything else it should know. You decide whether the answers go
+into the project's `AGENTS.md` (tracked, for every agent and contributor) or
+only into the agent's own notes in the instance's home volume.
+
 So that the agent reads it in every session, each tool's image also has it
 where the tool looks for global instructions; for Claude Code that is
 `/etc/claude-code/CLAUDE.md`, its managed instructions file. It is read in
