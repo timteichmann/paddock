@@ -368,6 +368,14 @@ dedupe_domains() {
     }' | sort
 }
 
+# First of the entries on stdin that allows domain $1: the same entry, or a
+# wildcard that covers it. Prints nothing if there is none.
+covering_domain() {
+  awk -v d="$1" '
+    !found && ($0 == d || (substr($0, 1, 1) == "." && (d == substr($0, 2) \
+        || (length(d) > length($0) && substr(d, length(d) - length($0) + 1) == $0)))) { print; found = 1 }'
+}
+
 # True if one of the absolute paths $1 and $2 is, or contains, the other.
 paths_overlap() { [[ $1 == "$2" || $1 == "$2"/* || $2 == "$1"/* ]]; }
 
@@ -1514,15 +1522,23 @@ cmd_domains() {
       if [[ $sub == add ]]; then
         { [[ -n $cur ]] && printf '%s\n' "$cur"; printf '%s\n' "${given[@]}"; } | write_instance_domains "$name"
       else
+        local src by
         for d in "${given[@]}"; do
           grep -qxF -- "$d" <<<"$cur" || warn "$d is not in the instance allowlist"
-          if domains_from "$name" base | grep -qxF -- "$d"; then
-            warn "$d is allowed for all instances (domains.txt); override $CONFIG_DIR/domains.txt to remove it"
-          elif domains_from "$name" tool | grep -qxF -- "$d"; then
-            warn "$d is allowed for all $(instance_tool "$name") instances; override $CONFIG_DIR/tools/$(instance_tool "$name")/domains.txt to remove it"
-          fi
         done
         { printf '%s\n' "$cur" | grep -vxF -f <(printf '%s\n' "${given[@]}") || true; } | write_instance_domains "$name"
+        # Another entry, maybe a wildcard, can still allow a removed domain.
+        for d in "${given[@]}"; do
+          for src in base tool instance; do
+            by=$(domains_from "$name" "$src" | covering_domain "$d")
+            [[ -n $by ]] || continue
+            case $src in
+              base) warn "$d is still allowed by $by, for all instances (domains.txt); override $CONFIG_DIR/domains.txt to remove it" ;;
+              tool) warn "$d is still allowed by $by, for all $(instance_tool "$name") instances; override $CONFIG_DIR/tools/$(instance_tool "$name")/domains.txt to remove it" ;;
+              instance) warn "$d is still allowed by $by in the instance allowlist" ;;
+            esac
+          done
+        done
       fi
       reload_proxy "$name"
       ;;

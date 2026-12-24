@@ -146,6 +146,19 @@ quiet "hooksPath /dev/null" '[core]' '	hooksPath = /dev/null'
 quiet "commented out" '[core]' '#	hooksPath = .husky'
 quiet "path in another section" '[submodule "x"]' '	path = lib/x'
 
+section "domains rm"
+setup a
+printf '%s\n' .example.com api.example.com notexample.com >"$CFG/instances/a/domains.txt"
+run domains a rm api.example.com
+rc_is "succeeds" 0
+has "warns that a wildcard still allows it" "api.example.com is still allowed by .example.com in the instance"
+run domains a rm notexample.com
+has_not "a different domain with the same ending is not covered" "still allowed"
+run domains a rm .example.com
+has_not "no warning once it is gone" "still allowed"
+run domains a rm api.anthropic.com
+has "warns about a domain of the tool" "still allowed by api.anthropic.com, for all claude instances"
+
 # --------------------------------------------------------------- summary --
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 ((FAIL == 0))
