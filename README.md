@@ -502,6 +502,10 @@ tests/distro.sh arch-pkg     # build, namcap, install and remove the Arch packag
 tests/acceptance.sh          # full suite on this host, after `paddock build claude`
 ```
 
+GitHub Actions (`.github/workflows/ci.yml`) runs all but the acceptance tests on
+pushes to `main` and pull requests; start the workflow by hand with `acceptance`
+checked to run those too.
+
 `tests/distro.sh [ubuntu] [debian] [arch] [fedora]` runs `tests/install-test.sh`
 in a fresh container per distro (podman or docker). It installs the host
 packages, checks the `paddock doctor` hints before and after, and runs

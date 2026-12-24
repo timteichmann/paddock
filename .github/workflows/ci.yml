@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      acceptance:
+        description: Also run tests/acceptance.sh (builds the images)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck paddock install.sh completions/paddock.bash tests/*.sh
+      - run: tests/unit.sh
+
+  install:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [ubuntu, debian, arch, fedora, arch-pkg]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the Arch package version counts commits
+      - run: tests/distro.sh ${{ matrix.distro }}
+        env:
+          PD_ENGINE: docker
+
+  # Needs rootless Podman and network access to the tool's API, so only on
+  # request.
+  acceptance:
+    if: github.event_name == 'workflow_dispatch' && inputs.acceptance
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./paddock doctor
+      - run: ./paddock build claude
+      - run: tests/acceptance.sh
