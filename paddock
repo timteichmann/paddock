@@ -57,6 +57,16 @@ confirm() {
   [[ $reply == [yY] || $reply == [yY][eE][sS] ]]
 }
 
+# Runs "$@" in a subshell, so that die or a failing command ends only it, and
+# sets TRY_RC to its exit status. Call it as a plain command: in `(...) || x`,
+# if or !, bash ignores set -e inside, and failures would go unnoticed.
+try() {
+  set +e
+  (set -e; "$@")
+  TRY_RC=$?
+  set -e
+}
+
 # ----------------------------------------------------------------- config --
 
 # Shipped defaults (config, domains, Containerfiles, tool definitions) live in
@@ -314,6 +324,7 @@ merge_env_file() {
     key=${line%%=*}
     [[ $key =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "$f:$n: invalid variable name '$key'"
     [[ -v _env[$key] ]] || _order+=("$key")
+    # shellcheck disable=SC2004  # an associative array: without $, the key is "key"
     _env[$key]=${line#*=}
   done <"$f"
 }
@@ -358,6 +369,14 @@ dedupe_domains() {
     }' | sort
 }
 
+# First of the entries on stdin that allows domain $1: the same entry, or a
+# wildcard that covers it. Prints nothing if there is none.
+covering_domain() {
+  awk -v d="$1" '
+    !found && ($0 == d || (substr($0, 1, 1) == "." && (d == substr($0, 2) \
+        || (length(d) > length($0) && substr(d, length(d) - length($0) + 1) == $0)))) { print; found = 1 }'
+}
+
 # True if one of the absolute paths $1 and $2 is, or contains, the other.
 paths_overlap() { [[ $1 == "$2" || $1 == "$2"/* || $2 == "$1"/* ]]; }
 
@@ -397,6 +416,18 @@ check_workspace_overlap() { # name ws
     if [[ -n $ows && $ows != "$2" ]] && paths_overlap "$2" "$ows"; then
       die "workspace $2 overlaps the workspace of instance '$other' ($ows); nested workspaces are not supported"
     fi
+  done
+}
+
+# relabel=Z gives the workspace an SELinux label private to one container, so
+# with a shared workspace only the instance started last could use it.
+relabel_warning() { # name ws
+  local d other
+  [[ ${CFG[relabel]} == Z ]] || return 0
+  for d in "$INSTANCES_DIR"/*/; do
+    other=$(basename "$d")
+    [[ $other != "$1" && $(cat "$d/workspace" 2>/dev/null) == "$2" ]] || continue
+    warn "instance '$other' uses the same workspace, but relabel=Z allows only one container to use it; set relabel=z in $CONFIG_DIR/config and recreate both"
   done
 }
 
@@ -753,6 +784,67 @@ git_worktree_config() {
   grep -qiE '^[[:space:]]*worktreeconfig[[:space:]]*=[[:space:]]*(true|yes|on|1)[[:space:]]*$' "$1/config" 2>/dev/null
 }
 
+# Prints "key<TAB>value" for each core.hooksPath, include.path and
+# includeIf.*.path in git config file $1. Parsed here and not by git, for the
+# same reason. Line continuations are not supported.
+git_config_paths() {
+  awk '
+    {
+      line = $0; sub(/^[ \t]+/, "", line)
+      if (match(line, /^\[[^]"]*("([^"\\]|\\.)*")?[ \t]*\]/)) {
+        sec = tolower(substr(line, 2, RLENGTH - 2)); sub(/[ \t".].*/, "", sec)
+        line = substr(line, RLENGTH + 1); sub(/^[ \t]+/, "", line)
+      }
+      eq = index(line, "=")
+      if (!eq || line ~ /^[#;]/) next
+      key = tolower(substr(line, 1, eq - 1)); gsub(/[ \t]/, "", key)
+      if (sec == "core" && key == "hookspath") key = "core.hooksPath"
+      else if ((sec == "include" || sec == "includeif") && key == "path") key = "include.path"
+      else next
+      raw = substr(line, eq + 1); val = ""; quoted = 0
+      sub(/^[ \t]+/, "", raw); sub(/[ \t\r]+$/, "", raw)
+      for (i = 1; i <= length(raw); i++) {
+        c = substr(raw, i, 1)
+        if (c == "\\") { i++; val = val substr(raw, i, 1) }
+        else if (c == "\"") quoted = !quoted
+        else if (!quoted && (c == "#" || c == ";")) { sub(/[ \t]+$/, "", val); break }
+        else val = val c
+      }
+      if (val != "") print key "\t" val
+    }' "$1" 2>/dev/null || true
+}
+
+# Warn about hooks directories and config files that the git config of
+# workspace $1 names in the workspace, outside what is mounted read-only.
+git_path_warnings() { # ws
+  local ws=$1 g="$1/.git" f key val path real p
+  local -a files=("$g/config")
+  if git_worktree_config "$g"; then files+=("$g/config.worktree"); fi
+  for f in "${files[@]}"; do
+    while IFS=$'\t' read -r key val; do
+      # shellcheck disable=SC2088  # git expands the ~, not the shell
+      case $val in
+        /*)    path=$val ;;
+        '~/'*) path=$HOME/${val:2} ;;
+        *)     # hooksPath is relative to the worktree, include.path to the file
+               if [[ $key == core.hooksPath ]]; then path=$ws/$val; else path=$g/$val; fi ;;
+      esac
+      # As written and with symlinks resolved: the agent can replace a symlink
+      # in the workspace, and a path elsewhere can lead back into it.
+      real=$(realpath -m -- "$path"); path=$(realpath -ms -- "$path")
+      for p in "$path" "$real"; do
+        case $p in
+          "$g"/hooks|"$g"/hooks/*|"$g"/info/*) ;;
+          "$ws"|"$ws"/*)
+            printf -v p '%q' "$p"
+            warn "$key in $f names $p, which the agent can write; git on the host runs $([[ $key == core.hooksPath ]] && echo "the hooks in it" || echo "commands configured there"). Check it before using git there"
+            break ;;
+        esac
+      done
+    done < <(git_config_paths "$f")
+  done
+}
+
 # Checksum of objects/info/alternates in git dir $1, "none" without one.
 # git reads objects from the directories it names, also other repositories
 # on the host. It cannot be mounted read-only: the agent can rename
@@ -772,13 +864,25 @@ agent_label() {
   podman container inspect --format "{{index .Config.Labels \"$2\"}}" "$(agent_ctr "$1")" 2>/dev/null || true
 }
 
-# Up to 5 nested .git entries (directories or files) below workspace $1,
-# relative to it; a 6th line "..." if there are more. The top-level .git is
-# skipped, and so is what lies inside any .git.
+# Up to 5 nested repositories below workspace $1, relative to it, one per
+# line; a 6th line "..." if there are more: .git entries (directories or files)
+# and directories git takes for a repository without one, with HEAD, objects
+# and refs, or HEAD and commondir. "." is the workspace itself. The top-level
+# .git is skipped, and so is what lies inside any .git. The agent chooses the
+# names: %q keeps control characters off the user's terminal.
 nested_git_dirs() {
-  local ws=$1
-  find "$ws" -mindepth 1 -name .git -prune -printf '%P\n' 2>/dev/null \
-    | grep -vxF .git | awk 'NR <= 5 { print; next } { print "..."; exit }' || true
+  local ws=$1 p d n=0
+  while IFS= read -r -d '' p; do
+    [[ $p == .git ]] && continue
+    if [[ ${p##*/} == HEAD ]]; then
+      d=$ws/${p%HEAD}
+      [[ ( -d $d/objects && -d $d/refs ) || -e $d/commondir ]] || continue
+      p=${p%HEAD}; p=${p%/}; p=${p:-.}
+    fi
+    n=$((n + 1))
+    ((n <= 5)) || { echo "..."; break; }
+    printf '%q\n' "$p"
+  done < <(find "$ws" -mindepth 1 \( -name .git -prune -o -name HEAD \) -printf '%P\0' 2>/dev/null)
 }
 
 # --------------------------------------------------------- protected paths --
@@ -834,10 +938,12 @@ protect_check() { # name ws [warn-only]
 # Warnings about git state in workspace $2 that the mounts cannot cover: git
 # on the host would run commands configured there (core.fsmonitor, hooks, ...).
 git_warnings() { # name ws
-  local name=$1 ws=$2 g="$2/.git" label d nested
-  # Nested repositories (also submodule checkouts, whose .git is a file the
-  # agent can point anywhere). `git status` or `git add` in the workspace runs
-  # git in each submodule the index lists, with that repository's config.
+  local name=$1 ws=$2 g="$2/.git" label d nested q
+  # Nested repositories: also submodule checkouts, whose .git is a file the
+  # agent can point anywhere, and repositories without a .git, which git uses
+  # when it runs in them, e.g. from a shell prompt. `git status` or `git add`
+  # in the workspace runs git in each submodule the index lists, with that
+  # repository's config.
   nested=$(nested_git_dirs "$ws" | paste -sd' ')
   if [[ -n $nested ]]; then
     warn "nested git repositories in $ws ($nested): their config and hooks are writable by the agent, and git on the host runs them, also from 'git status' in $ws. See 'Git' in the paddock README before using git there"
@@ -851,11 +957,14 @@ git_warnings() { # name ws
   if [[ $label == protected && $(agent_label "$name" paddock.git-info) != protected ]]; then
     warn "$g/info is not mounted read-only in '$name' (created by an older paddock?); run 'paddock recreate $name' to protect it"
   fi
+  git_path_warnings "$ws"
   # A planted rebase runs its exec lines on 'git rebase --continue' (also
   # the Continue button of an editor). Linked worktrees rebase in their dir.
+  # Worktree names are the agent's, hence %q (see nested_git_dirs).
   for d in "$g"/rebase-merge "$g"/worktrees/*/rebase-merge; do
+    printf -v q '%q' "$d/git-rebase-todo"
     if grep -qE '^[[:space:]]*(x|exec)([[:space:]]|$)' "$d/git-rebase-todo" 2>/dev/null; then
-      warn "$d/git-rebase-todo has exec lines; 'git rebase --continue' on the host runs them as commands. Check them, or run 'git rebase --abort'"
+      warn "$q has exec lines; 'git rebase --continue' on the host runs them as commands. Check them, or run 'git rebase --abort'"
     fi
   done
   # Replace refs make git log, show and diff on the host show other content
@@ -886,11 +995,12 @@ git_warnings() { # name ws
   # A linked worktree's commondir normally names this .git ("../.."); its
   # config.worktree is read when extensions.worktreeConfig is on.
   for d in "$g"/worktrees/*/; do
+    printf -v q '%q' "${d%/}"
     if [[ -e $d/commondir && $(cat "$d/commondir" 2>/dev/null) != ../.. ]]; then
-      warn "${d%/}/commondir names another directory; git in that worktree reads config and hooks from there"
+      warn "$q/commondir names another directory; git in that worktree reads config and hooks from there"
     fi
     if [[ -e $d/config.worktree ]] && git_worktree_config "$g"; then
-      warn "${d%/}/config.worktree is writable by the agent; check it before using git in that worktree"
+      warn "$q/config.worktree is writable by the agent; check it before using git in that worktree"
     fi
   done
   if git_worktree_config "$g"; then
@@ -914,6 +1024,7 @@ create_containers() {
   img=$(instance_image "$name")
   podman image exists "$img" || die "image $img not found; run 'paddock recreate $name'"
   ws=$(verify_workspace "$name")
+  relabel_warning "$name" "$ws"
   ip=$(proxy_ip "$name")
   uid=$(id -u); gid=$(id -g)
   generate_proxy_config "$name"
@@ -1220,11 +1331,11 @@ cmd_recreate() {
   if ((all)); then
     [[ -z $name ]] || die "usage: paddock recreate <name> | --all"
     # Only configured instances: leftovers without config cannot be recreated.
-    # Each in a subshell, so that one failure (die) does not skip the rest.
     for n in "$INSTANCES_DIR"/*/; do
       n=$(basename "$n")
       [[ $n =~ $NAME_RE ]] || continue
-      (recreate_instance "$n") || { warn "could not recreate '$n'"; nfail=$((nfail + 1)); }
+      try recreate_instance "$n"
+      ((TRY_RC == 0)) || { warn "could not recreate '$n'"; nfail=$((nfail + 1)); }
     done
     ((nfail == 0)) || die "$nfail instance(s) not recreated"
     return 0
@@ -1279,7 +1390,7 @@ cmd_start() {
 }
 
 cmd_stop() {
-  local all=0 name="" n
+  local all=0 name="" n nfail=0
   while (($#)); do
     case $1 in
       -a|--all) all=1 ;;
@@ -1293,9 +1404,11 @@ cmd_stop() {
     for n in $(all_instance_names | sort -u); do
       [[ $n =~ $NAME_RE ]] || continue
       ctr_running "$(agent_ctr "$n")" || ctr_running "$(proxy_ctr "$n")" || continue
-      stop_instance "$n"
-      info "instance '$n' stopped"
+      try stop_instance "$n"
+      if ((TRY_RC == 0)); then info "instance '$n' stopped"
+      else warn "stopping '$n' or checking its workspace failed"; nfail=$((nfail + 1)); fi
     done
+    ((nfail == 0)) || die "$nfail instance(s) with errors"
     return 0
   fi
   [[ -n $name ]] || die "usage: paddock stop <name> | --all"
@@ -1423,15 +1536,23 @@ cmd_domains() {
       if [[ $sub == add ]]; then
         { [[ -n $cur ]] && printf '%s\n' "$cur"; printf '%s\n' "${given[@]}"; } | write_instance_domains "$name"
       else
+        local src by
         for d in "${given[@]}"; do
           grep -qxF -- "$d" <<<"$cur" || warn "$d is not in the instance allowlist"
-          if domains_from "$name" base | grep -qxF -- "$d"; then
-            warn "$d is allowed for all instances (domains.txt); override $CONFIG_DIR/domains.txt to remove it"
-          elif domains_from "$name" tool | grep -qxF -- "$d"; then
-            warn "$d is allowed for all $(instance_tool "$name") instances; override $CONFIG_DIR/tools/$(instance_tool "$name")/domains.txt to remove it"
-          fi
         done
         { printf '%s\n' "$cur" | grep -vxF -f <(printf '%s\n' "${given[@]}") || true; } | write_instance_domains "$name"
+        # Another entry, maybe a wildcard, can still allow a removed domain.
+        for d in "${given[@]}"; do
+          for src in base tool instance; do
+            by=$(domains_from "$name" "$src" | covering_domain "$d")
+            [[ -n $by ]] || continue
+            case $src in
+              base) warn "$d is still allowed by $by, for all instances (domains.txt); override $CONFIG_DIR/domains.txt to remove it" ;;
+              tool) warn "$d is still allowed by $by, for all $(instance_tool "$name") instances; override $CONFIG_DIR/tools/$(instance_tool "$name")/domains.txt to remove it" ;;
+              instance) warn "$d is still allowed by $by in the instance allowlist" ;;
+            esac
+          done
+        done
       fi
       reload_proxy "$name"
       ;;
@@ -1659,6 +1780,9 @@ cmd_build() {
   elif ((refresh)) && grep -qsxF "$tool" "$INSTANCES_DIR"/*/tool; then
     info "existing $tool instances keep the previous image until 'paddock recreate <name>' (login is kept)"
   fi
+  if ((refresh)) || [[ -n $old && $old != "$version" ]]; then
+    info "'paddock prune' removes old images that no instance uses any more"
+  fi
 }
 
 cmd_tools() {
@@ -1699,6 +1823,32 @@ paddock_images() {
         $0 == b || $0 == p { last = last $0 "\n"; next }
         { mid = mid $0 "\n" }
         END { printf "%s%s", mid, last }'
+}
+
+# Removes tool images of versions other than the current one, and untagged
+# paddock images left by rebuilds. rmi without --force refuses images that a
+# container or another image still uses; those stay.
+cmd_prune() {
+  (($# == 0)) || die "usage: paddock prune"
+  local img tool cur id progress=1 n=0
+  while IFS= read -r img; do
+    [[ -n $img && $img != "$BASE_IMAGE" && $img != "$PROXY_IMAGE" && $img != "$INST_IMAGE_REPO":* ]] || continue
+    tool=${img#"$AGENT_IMAGE_PREFIX"}; tool=${tool%%:*}
+    [[ $tool =~ $NAME_RE ]] || continue
+    cur=$(tool_version "$tool")
+    # Without a recorded version, any of them may be the one in use.
+    [[ -n $cur && $img != "$AGENT_IMAGE_PREFIX$tool:$cur" ]] || continue
+    if podman rmi "$img" >/dev/null 2>&1; then info "removed $img"; n=$((n + 1))
+    else info "kept $img: still in use ('paddock recreate' switches instances to $cur)"; fi
+  done < <(paddock_images)
+  # Removing an image can free the one it was built from, so repeat.
+  while ((progress)); do
+    progress=0
+    for id in $(podman images -q --filter dangling=true --filter label=paddock.image | sort -u); do
+      if podman rmi "$id" >/dev/null 2>&1; then info "removed untagged image $id"; n=$((n + 1)); progress=1; fi
+    done
+  done
+  info "$n image(s) removed"
 }
 
 # Removes everything paddock created for this user: all instances (containers,
@@ -1872,6 +2022,7 @@ Usage: paddock <command> [args]
   settings <name> list|on|off [setting...]            turn tool settings on or off (e.g. remote-control)
   logs <name> [-f] [-n N] [--raw]                     proxy log of allowed/denied requests
   build <tool> [--version X] [--refresh]              build proxy, base and tool images
+  prune                                               remove old images no instance uses
   tools                                               list available tools
   doctor                                              check that this host can run paddock
   purge [--force] [--keep-images]                     remove all instances, images and config
@@ -1916,6 +2067,7 @@ main() {
     settings) cmd_settings "$@" ;;
     logs)     cmd_logs "$@" ;;
     build)    cmd_build "$@" ;;
+    prune)    cmd_prune "$@" ;;
     tools)    cmd_tools "$@" ;;
     *) usage >&2; die "unknown command '$cmd'" ;;
   esac

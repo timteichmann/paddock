@@ -30,7 +30,8 @@ Any Linux distribution with:
   delegated to your user (the systemd default on current distributions)
 
 On SELinux-enforcing hosts (e.g. Fedora), set `relabel=Z` in
-`~/.config/paddock/config`. No root and no sudo at runtime.
+`~/.config/paddock/config`, or `relabel=z` if instances share a workspace (`Z`
+allows only one container to use it). No root and no sudo at runtime.
 On Arch Linux, the [package](#arch-linux-package) pulls in everything.
 
 `paddock doctor` checks all of this and says what is missing and how to fix it.
@@ -130,7 +131,7 @@ own home volume `pd-web-home` and survives `stop`/`start` and `recreate`
 | --- | --- |
 | `create <tool> <name> <path> [--domains d1,d2] [--packages p1,p2] [--settings s1,s2]` | create (not started). The tool is fixed for the instance. Refuses some paths, see [Workspace paths](#workspace-paths) |
 | `start <name>` / `stop <name>` | idempotent; proxy first, then agent. An instance started with `start` keeps running until `stop` |
-| `stop --all` | stops every running instance |
+| `stop --all` | stops every running instance; continues past failures and exits 1 if any |
 | `check <name>` | the git and tool-settings warnings of `start`/`stop`, on demand: run it before git or the tool on the host while the agent works. Exits 1 if it warns, see [Git](#git) |
 | `attach <name> [--yolo] [-- tool args]` | runs the tool's command; starts the instance if needed, see [Stopping](#stopping). `--yolo` adds the tool's `yolo_args` (for Claude Code `--dangerously-skip-permissions`) and prints a warning |
 | `shell <name>` | bash in the agent as the unprivileged user |
@@ -143,6 +144,7 @@ own home volume `pd-web-home` and survives `stop`/`start` and `recreate`
 | `settings <name> list\|on\|off` | tool settings for this instance, e.g. `remote-control`, see [Per-instance settings](#per-instance-settings). Takes effect on `recreate` |
 | `logs <name> [-f] [-n N] [--raw]` | `TIME ALLOWED/DENIED METHOD host:port (squid-code status)` |
 | `build <tool> [--version X] [--refresh]` | builds proxy, base and tool image. Without `--version`, the latest version of the tool's npm package is resolved and pinned. `--refresh` rebuilds without the layer cache, to pick up current Arch packages |
+| `prune` | removes tool images of versions other than the current one and untagged images left by rebuilds. Images a container still uses are kept: run `recreate --all` first to switch the instances |
 | `tools` | available tools, their built version and where their definition comes from |
 | `purge [--force] [--keep-images]` | removes everything paddock created for your user: all instances (containers, networks, home volumes incl. logins, also ones whose config is gone), the `localhost/paddock-*` images and the config dir (`--keep-images` keeps the proxy, base and tool images; instance images go with their instance). Lists it all and asks first. Never touches workspaces. Run it before uninstalling |
 | `doctor` | checks the host (Podman version, rootless, netavark, subuid/subgid, cgroup delegation, SELinux relabel) and prints distro-specific fixes. Exits non-zero if something required is missing |
@@ -302,6 +304,12 @@ exact `paddock domains <instance> add ...` or `paddock packages <instance> add .
 command.
 The instance name comes from `$PADDOCK_INSTANCE`.
 
+It also has the agent ask you a few questions in its first session in a
+workspace: the commit message format, trailers and attribution, the author
+identity, and anything else it should know. You decide whether the answers go
+into the project's `AGENTS.md` (tracked, for every agent and contributor) or
+only into the agent's own notes in the instance's home volume.
+
 So that the agent reads it in every session, each tool's image also has it
 where the tool looks for global instructions; for Claude Code that is
 `/etc/claude-code/CLAUDE.md`, its managed instructions file. It is read in
@@ -327,7 +335,8 @@ ignored with a warning.
 - the paddock config dir, the data dir or the directory of the `paddock`
   script (e.g. a checkout you run `./paddock` from)
 - `$XDG_CONFIG_HOME`, `$XDG_DATA_HOME`, `$XDG_RUNTIME_DIR` and Podman's storage
-- another instance's workspace (two instances may share the same workspace)
+- another instance's workspace (two instances may share the same
+  workspace; on SELinux hosts this needs `relabel=z`)
 
 The workspace is checked again before its containers are created or started:
 if it now resolves to a different path, e.g. because a directory in the path
@@ -366,6 +375,14 @@ The rest of `.git` stays writable, because commits need it. What the agent
 can do there, and what paddock checks at `start` and `stop`, and on demand
 with `paddock check <name>` (exits 1 if it warns):
 
+- **Hooks and config files in the workspace.** With `core.hooksPath` set to
+  a directory in the workspace (Husky sets `.husky/_`), git on the host runs
+  hooks the agent can write, and `include.path` can name a config file it can
+  write. paddock warns while `.git/config` has such an entry. Check the files
+  before you commit on the host, or skip the hooks with
+  `git -c core.hooksPath=/dev/null commit`. Not checked: your own
+  `~/.gitconfig`, the config a `.git` file (worktree, submodule) leads to, and
+  programs in the workspace that hooks or filters run.
 - **A planted rebase runs commands.** The agent can create
   `.git/rebase-merge/` by hand with `exec` lines in `git-rebase-todo`.
   `git status` on the host then shows a rebase in progress, and
@@ -397,6 +414,8 @@ Settings for git on the host (`~/.gitconfig`) that take away more of this:
 ```ini
 [core]
     useReplaceRefs = false   # ignore refs/replace in log, show and diff
+[safe]
+    bareRepository = explicit # do not use a directory without .git as a repository
 [log]
     mailmap = false          # the workspace's .mailmap cannot disguise authors
 ```
@@ -409,7 +428,10 @@ in a subdirectory (or change a submodule's `.git` file or `.git/modules/*`)
 and set its `core.fsmonitor` or hooks. If the workspace's index lists it as a
 submodule, which the agent can also arrange, `git status`, `git diff` or
 `git add` in the workspace on the host runs git in it with that config. The
-same applies to linked worktrees (`.git/worktrees/*`). paddock cannot prevent
+same applies to linked worktrees (`.git/worktrees/*`). A directory with `HEAD`,
+`objects`, `refs` and `config` is a repository to git even without a `.git`:
+running git in it, or entering it with a shell prompt that shows the git status,
+uses its config. `safe.bareRepository=explicit` (above) turns that off. paddock cannot prevent
 this without taking `.git` away from the agent, so `start` and `stop` warn
 when the workspace has nested repositories, submodule repositories in
 `.git/modules`, or a linked worktree whose `commondir` points elsewhere.
@@ -474,10 +496,15 @@ Code `.claude/` and `.mcp.json`.
 
 ```bash
 shellcheck paddock install.sh completions/paddock.bash tests/*.sh
+tests/unit.sh                # paddock's own logic against a stub podman, in seconds
 tests/distro.sh              # install tests in fresh ubuntu and arch containers
 tests/distro.sh arch-pkg     # build, namcap, install and remove the Arch package
 tests/acceptance.sh          # full suite on this host, after `paddock build claude`
 ```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs all but the acceptance tests on
+pushes to `main` and pull requests; start the workflow by hand with `acceptance`
+checked to run those too.
 
 `tests/distro.sh [ubuntu] [debian] [arch] [fedora]` runs `tests/install-test.sh`
 in a fresh container per distro (podman or docker). It installs the host

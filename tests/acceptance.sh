@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Copyright (C) 2026 Tim Teichmann
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Helpers are invoked indirectly through check/check_not:
-# shellcheck disable=SC2317
+# Helpers are invoked indirectly through check/check_not (SC2317), and
+# single-quoted scripts are expanded by the shell in the container (SC2016):
+# shellcheck disable=SC2317,SC2016
 # paddock acceptance tests. Run as a normal user after `paddock build`.
 #
 #   tests/acceptance.sh
