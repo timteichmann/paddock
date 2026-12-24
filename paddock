@@ -57,6 +57,16 @@ confirm() {
   [[ $reply == [yY] || $reply == [yY][eE][sS] ]]
 }
 
+# Runs "$@" in a subshell, so that die or a failing command ends only it, and
+# sets TRY_RC to its exit status. Call it as a plain command: in `(...) || x`,
+# if or !, bash ignores set -e inside, and failures would go unnoticed.
+try() {
+  set +e
+  (set -e; "$@")
+  TRY_RC=$?
+  set -e
+}
+
 # ----------------------------------------------------------------- config --
 
 # Shipped defaults (config, domains, Containerfiles, tool definitions) live in
@@ -1220,11 +1230,11 @@ cmd_recreate() {
   if ((all)); then
     [[ -z $name ]] || die "usage: paddock recreate <name> | --all"
     # Only configured instances: leftovers without config cannot be recreated.
-    # Each in a subshell, so that one failure (die) does not skip the rest.
     for n in "$INSTANCES_DIR"/*/; do
       n=$(basename "$n")
       [[ $n =~ $NAME_RE ]] || continue
-      (recreate_instance "$n") || { warn "could not recreate '$n'"; nfail=$((nfail + 1)); }
+      try recreate_instance "$n"
+      ((TRY_RC == 0)) || { warn "could not recreate '$n'"; nfail=$((nfail + 1)); }
     done
     ((nfail == 0)) || die "$nfail instance(s) not recreated"
     return 0

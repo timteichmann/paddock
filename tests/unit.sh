@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Copyright (C) 2026 Tim Teichmann
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Tests of paddock's own logic against a stub podman: no Podman, network or
+# images needed. tests/acceptance.sh covers the real containers.
+#
+#   tests/unit.sh
+
+set -uo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+PADDOCK=${PADDOCK:-$HERE/../paddock}
+PASS=0 FAIL=0
+
+T=$(mktemp -d)
+trap 'rm -rf -- "$T"' EXIT
+mkdir -p "$T/bin" "$T/home"
+export HOME=$T/home XDG_CONFIG_HOME=$T/cfg PATH=$T/bin:$PATH STUB=$T
+unset XDG_DATA_HOME XDG_RUNTIME_DIR PADDOCK_DATA_DIR
+CFG=$XDG_CONFIG_HOME/paddock
+
+# Logs its calls to $STUB/calls. Containers exist and run, their labels say
+# that everything is protected. "podman create" fails if $STUB/fail-create exists.
+cat >"$T/bin/podman" <<'STUB_EOF'
+#!/usr/bin/env bash
+echo "$*" >>"$STUB/calls"
+case "$1 ${2-}" in
+  "create "*) [[ ! -e $STUB/fail-create ]] || { echo "stub: create failed" >&2; exit 125; } ;;
+  "network inspect") echo "10.89.1.0/24 " ;;
+  "container inspect")
+    case $* in
+      *State.Status*) echo running ;;
+      *'"paddock.protected"'*) echo .claude ;;
+      *'"paddock.git-alternates"'*) echo none ;;
+      *'"paddock.git'*) echo protected ;;
+    esac ;;
+esac
+exit 0
+STUB_EOF
+chmod +x "$T/bin/podman"
+
+pass() { PASS=$((PASS + 1)); printf '  PASS %s\n' "$1"; }
+fail() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n' "$1"; printf '%s\n' "${OUT-}" | sed 's/^/       | /'; }
+section() { printf '\n== %s\n' "$1"; }
+# Runs paddock; sets OUT (stdout and stderr) and RC.
+run() { : >"$T/calls"; OUT=$("$PADDOCK" "$@" 2>&1 </dev/null); RC=$?; }
+rc_is() { if [[ $RC == "$2" ]]; then pass "$1"; else fail "$1 (exit $RC, not $2)"; fi; }
+has() { if [[ $OUT == *"$2"* ]]; then pass "$1"; else fail "$1"; fi; }
+has_not() { if [[ $OUT != *"$2"* ]]; then pass "$1"; else fail "$1"; fi; }
+called() { if grep -qxF -- "$2" "$T/calls"; then pass "$1"; else fail "$1"; fi; }
+not_called() { if grep -qxF -- "$2" "$T/calls"; then fail "$1"; else pass "$1"; fi; }
+
+# Fresh config with claude instances $@, workspaces $T/ws/<name>.
+setup() {
+  local n
+  rm -rf -- "$CFG" "$T/ws" "$T/fail-create"
+  mkdir -p "$CFG/instances"
+  echo claude=2.0.0 >"$CFG/images"
+  for n; do
+    mkdir -p "$CFG/instances/$n" "$T/ws/$n/.claude"
+    echo claude >"$CFG/instances/$n/tool"
+    (cd "$T/ws/$n" && pwd -P) >"$CFG/instances/$n/workspace"
+  done
+}
+
+section "recreate --all"
+setup a b
+run recreate --all
+rc_is "succeeds" 0
+has "recreates a" "recreated containers for 'a'"
+has "recreates b" "recreated containers for 'b'"
+touch "$T/fail-create"
+run recreate --all
+rc_is "fails when podman create fails" 1
+has_not "does not claim success" "recreated containers"
+has "continues with b" "could not recreate 'b'"
+has "counts the failures" "2 instance(s) not recreated"
+
+# --------------------------------------------------------------- summary --
+printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+((FAIL == 0))

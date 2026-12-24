@@ -474,6 +474,7 @@ Code `.claude/` and `.mcp.json`.
 
 ```bash
 shellcheck paddock install.sh completions/paddock.bash tests/*.sh
+tests/unit.sh                # paddock's own logic against a stub podman, in seconds
 tests/distro.sh              # install tests in fresh ubuntu and arch containers
 tests/distro.sh arch-pkg     # build, namcap, install and remove the Arch package
 tests/acceptance.sh          # full suite on this host, after `paddock build claude`
