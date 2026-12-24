@@ -1779,6 +1779,9 @@ cmd_build() {
   elif ((refresh)) && grep -qsxF "$tool" "$INSTANCES_DIR"/*/tool; then
     info "existing $tool instances keep the previous image until 'paddock recreate <name>' (login is kept)"
   fi
+  if ((refresh)) || [[ -n $old && $old != "$version" ]]; then
+    info "'paddock prune' removes old images that no instance uses any more"
+  fi
 }
 
 cmd_tools() {
@@ -1819,6 +1822,32 @@ paddock_images() {
         $0 == b || $0 == p { last = last $0 "\n"; next }
         { mid = mid $0 "\n" }
         END { printf "%s%s", mid, last }'
+}
+
+# Removes tool images of versions other than the current one, and untagged
+# paddock images left by rebuilds. rmi without --force refuses images that a
+# container or another image still uses; those stay.
+cmd_prune() {
+  (($# == 0)) || die "usage: paddock prune"
+  local img tool cur id progress=1 n=0
+  while IFS= read -r img; do
+    [[ -n $img && $img != "$BASE_IMAGE" && $img != "$PROXY_IMAGE" && $img != "$INST_IMAGE_REPO":* ]] || continue
+    tool=${img#"$AGENT_IMAGE_PREFIX"}; tool=${tool%%:*}
+    [[ $tool =~ $NAME_RE ]] || continue
+    cur=$(tool_version "$tool")
+    # Without a recorded version, any of them may be the one in use.
+    [[ -n $cur && $img != "$AGENT_IMAGE_PREFIX$tool:$cur" ]] || continue
+    if podman rmi "$img" >/dev/null 2>&1; then info "removed $img"; n=$((n + 1))
+    else info "kept $img: still in use ('paddock recreate' switches instances to $cur)"; fi
+  done < <(paddock_images)
+  # Removing an image can free the one it was built from, so repeat.
+  while ((progress)); do
+    progress=0
+    for id in $(podman images -q --filter dangling=true --filter label=paddock.image | sort -u); do
+      if podman rmi "$id" >/dev/null 2>&1; then info "removed untagged image $id"; n=$((n + 1)); progress=1; fi
+    done
+  done
+  info "$n image(s) removed"
 }
 
 # Removes everything paddock created for this user: all instances (containers,
@@ -1992,6 +2021,7 @@ Usage: paddock <command> [args]
   settings <name> list|on|off [setting...]            turn tool settings on or off (e.g. remote-control)
   logs <name> [-f] [-n N] [--raw]                     proxy log of allowed/denied requests
   build <tool> [--version X] [--refresh]              build proxy, base and tool images
+  prune                                               remove old images no instance uses
   tools                                               list available tools
   doctor                                              check that this host can run paddock
   purge [--force] [--keep-images]                     remove all instances, images and config
@@ -2036,6 +2066,7 @@ main() {
     settings) cmd_settings "$@" ;;
     logs)     cmd_logs "$@" ;;
     build)    cmd_build "$@" ;;
+    prune)    cmd_prune "$@" ;;
     tools)    cmd_tools "$@" ;;
     *) usage >&2; die "unknown command '$cmd'" ;;
   esac

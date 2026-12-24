@@ -144,6 +144,7 @@ own home volume `pd-web-home` and survives `stop`/`start` and `recreate`
 | `settings <name> list\|on\|off` | tool settings for this instance, e.g. `remote-control`, see [Per-instance settings](#per-instance-settings). Takes effect on `recreate` |
 | `logs <name> [-f] [-n N] [--raw]` | `TIME ALLOWED/DENIED METHOD host:port (squid-code status)` |
 | `build <tool> [--version X] [--refresh]` | builds proxy, base and tool image. Without `--version`, the latest version of the tool's npm package is resolved and pinned. `--refresh` rebuilds without the layer cache, to pick up current Arch packages |
+| `prune` | removes tool images of versions other than the current one and untagged images left by rebuilds. Images a container still uses are kept: run `recreate --all` first to switch the instances |
 | `tools` | available tools, their built version and where their definition comes from |
 | `purge [--force] [--keep-images]` | removes everything paddock created for your user: all instances (containers, networks, home volumes incl. logins, also ones whose config is gone), the `localhost/paddock-*` images and the config dir (`--keep-images` keeps the proxy, base and tool images; instance images go with their instance). Lists it all and asks first. Never touches workspaces. Run it before uninstalling |
 | `doctor` | checks the host (Podman version, rootless, netavark, subuid/subgid, cgroup delegation, SELinux relabel) and prints distro-specific fixes. Exits non-zero if something required is missing |

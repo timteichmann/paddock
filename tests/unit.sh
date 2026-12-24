@@ -27,6 +27,11 @@ cat >"$T/bin/podman" <<'STUB_EOF'
 echo "$*" >>"$STUB/calls"
 case "$1 ${2-}" in
   "create "*) [[ ! -e $STUB/fail-create ]] || { echo "stub: create failed" >&2; exit 125; } ;;
+  "images --format") cat "$STUB/images" 2>/dev/null ;;
+  "images -q") cat "$STUB/dangling" 2>/dev/null ;;
+  "rmi "*)
+    if grep -qxF -- "$2" "$STUB/in-use" 2>/dev/null; then exit 2; fi
+    sed -i "/^$2\$/d" "$STUB/dangling" 2>/dev/null ;;
   "network inspect") echo "10.89.1.0/24 " ;;
   "container inspect")
     case $* in
@@ -172,6 +177,25 @@ setup a b
 echo relabel=Z >"$CFG/config"
 run recreate a
 has_not "Z with separate workspaces does not" "uses the same workspace"
+
+section "prune"
+setup a
+L=localhost/paddock
+printf '%s\n' $L-claude:1.0.0 $L-claude:1.1.0 $L-claude:2.0.0 $L-other:1.0.0 $L-inst:a \
+  $L-base:latest $L-proxy:latest localhost/my-paddock-x:1 >"$T/images"
+printf '%s\n' aaa bbb >"$T/dangling"
+printf '%s\n' $L-claude:1.1.0 bbb >"$T/in-use"
+run prune
+rc_is "succeeds" 0
+called "removes an old version" "rmi $L-claude:1.0.0"
+has "keeps an old version in use" "kept $L-claude:1.1.0"
+called "removes an untagged image" "rmi aaa"
+for i in claude:2.0.0 other:1.0.0 inst:a base:latest proxy:latest; do
+  not_called "does not touch $i" "rmi $L-$i"
+done
+not_called "does not touch other images" "rmi localhost/my-paddock-x:1"
+has "counts them" "2 image(s) removed"
+rm -f "$T/images" "$T/dangling" "$T/in-use"
 
 # --------------------------------------------------------------- summary --
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
