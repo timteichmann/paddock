@@ -843,18 +843,25 @@ agent_label() {
   podman container inspect --format "{{index .Config.Labels \"$2\"}}" "$(agent_ctr "$1")" 2>/dev/null || true
 }
 
-# Up to 5 nested .git entries (directories or files) below workspace $1,
-# relative to it, one per line; a 6th line "..." if there are more. The
-# top-level .git is skipped, and so is what lies inside any .git. The agent
-# chooses the names: %q keeps control characters off the user's terminal.
+# Up to 5 nested repositories below workspace $1, relative to it, one per
+# line; a 6th line "..." if there are more: .git entries (directories or files)
+# and directories git takes for a repository without one, with HEAD, objects
+# and refs, or HEAD and commondir. "." is the workspace itself. The top-level
+# .git is skipped, and so is what lies inside any .git. The agent chooses the
+# names: %q keeps control characters off the user's terminal.
 nested_git_dirs() {
-  local ws=$1 p n=0
+  local ws=$1 p d n=0
   while IFS= read -r -d '' p; do
     [[ $p == .git ]] && continue
+    if [[ ${p##*/} == HEAD ]]; then
+      d=$ws/${p%HEAD}
+      [[ ( -d $d/objects && -d $d/refs ) || -e $d/commondir ]] || continue
+      p=${p%HEAD}; p=${p%/}; p=${p:-.}
+    fi
     n=$((n + 1))
     ((n <= 5)) || { echo "..."; break; }
     printf '%q\n' "$p"
-  done < <(find "$ws" -mindepth 1 -name .git -prune -printf '%P\0' 2>/dev/null)
+  done < <(find "$ws" -mindepth 1 \( -name .git -prune -o -name HEAD \) -printf '%P\0' 2>/dev/null)
 }
 
 # --------------------------------------------------------- protected paths --
@@ -911,9 +918,11 @@ protect_check() { # name ws [warn-only]
 # on the host would run commands configured there (core.fsmonitor, hooks, ...).
 git_warnings() { # name ws
   local name=$1 ws=$2 g="$2/.git" label d nested q
-  # Nested repositories (also submodule checkouts, whose .git is a file the
-  # agent can point anywhere). `git status` or `git add` in the workspace runs
-  # git in each submodule the index lists, with that repository's config.
+  # Nested repositories: also submodule checkouts, whose .git is a file the
+  # agent can point anywhere, and repositories without a .git, which git uses
+  # when it runs in them, e.g. from a shell prompt. `git status` or `git add`
+  # in the workspace runs git in each submodule the index lists, with that
+  # repository's config.
   nested=$(nested_git_dirs "$ws" | paste -sd' ')
   if [[ -n $nested ]]; then
     warn "nested git repositories in $ws ($nested): their config and hooks are writable by the agent, and git on the host runs them, also from 'git status' in $ws. See 'Git' in the paddock README before using git there"

@@ -111,6 +111,20 @@ run check a
 has "shortens a long list" "...)"
 rm -r "$W"/[1-7]
 
+mkdir -p "$W/docs/objects" "$W/docs/refs"
+run check a
+rc_is "directory without HEAD is no repository" 0
+echo 'ref: refs/heads/main' >"$W/docs/HEAD"
+run check a
+has "warns about a repository without .git" "(docs)"
+rm -r "$W/docs/objects" "$W/docs/refs"
+run check a
+rc_is "a lone HEAD file is no repository" 0
+echo ../x >"$W/docs/commondir"
+run check a
+has "warns about HEAD with commondir" "(docs)"
+rm -r "$W/docs"
+
 section "check: paths in .git/config"
 # config LINE...: a .git/config with these lines
 config() { printf '%s\n' "$@" >"$W/.git/config"; }

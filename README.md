@@ -405,6 +405,8 @@ Settings for git on the host (`~/.gitconfig`) that take away more of this:
 ```ini
 [core]
     useReplaceRefs = false   # ignore refs/replace in log, show and diff
+[safe]
+    bareRepository = explicit # do not use a directory without .git as a repository
 [log]
     mailmap = false          # the workspace's .mailmap cannot disguise authors
 ```
@@ -417,7 +419,10 @@ in a subdirectory (or change a submodule's `.git` file or `.git/modules/*`)
 and set its `core.fsmonitor` or hooks. If the workspace's index lists it as a
 submodule, which the agent can also arrange, `git status`, `git diff` or
 `git add` in the workspace on the host runs git in it with that config. The
-same applies to linked worktrees (`.git/worktrees/*`). paddock cannot prevent
+same applies to linked worktrees (`.git/worktrees/*`). A directory with `HEAD`,
+`objects`, `refs` and `config` is a repository to git even without a `.git`:
+running git in it, or entering it with a shell prompt that shows the git status,
+uses its config. `safe.bareRepository=explicit` (above) turns that off. paddock cannot prevent
 this without taking `.git` away from the agent, so `start` and `stop` warn
 when the workspace has nested repositories, submodule repositories in
 `.git/modules`, or a linked worktree whose `commondir` points elsewhere.
