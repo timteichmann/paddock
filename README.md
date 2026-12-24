@@ -366,6 +366,14 @@ The rest of `.git` stays writable, because commits need it. What the agent
 can do there, and what paddock checks at `start` and `stop`, and on demand
 with `paddock check <name>` (exits 1 if it warns):
 
+- **Hooks and config files in the workspace.** With `core.hooksPath` set to
+  a directory in the workspace (Husky sets `.husky/_`), git on the host runs
+  hooks the agent can write, and `include.path` can name a config file it can
+  write. paddock warns while `.git/config` has such an entry. Check the files
+  before you commit on the host, or skip the hooks with
+  `git -c core.hooksPath=/dev/null commit`. Not checked: your own
+  `~/.gitconfig`, the config a `.git` file (worktree, submodule) leads to, and
+  programs in the workspace that hooks or filters run.
 - **A planted rebase runs commands.** The agent can create
   `.git/rebase-merge/` by hand with `exec` lines in `git-rebase-todo`.
   `git status` on the host then shows a rebase in progress, and

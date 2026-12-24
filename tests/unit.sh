@@ -111,6 +111,27 @@ run check a
 has "shortens a long list" "...)"
 rm -r "$W"/[1-7]
 
+section "check: paths in .git/config"
+# config LINE...: a .git/config with these lines
+config() { printf '%s\n' "$@" >"$W/.git/config"; }
+warns() { local d=$1; shift; config "$@"; run check a; has "$d" "which the agent can write"; }
+quiet() { local d=$1; shift; config "$@"; run check a; rc_is "$d" 0; }
+warns "relative hooksPath" '[core]' '	hooksPath = .husky/_'
+has "resolves it from the worktree" "$(cat "$CFG/instances/a/workspace")/.husky/_"
+warns "absolute hooksPath" '[core]' "hookspath=$(cat "$CFG/instances/a/workspace")/h"
+warns "quoted value, comment, same line as the section" '[CORE] HooksPath = "my hooks" ; x'
+has "unquotes it" 'my\ hooks,'
+warns "include.path" '[include]' '	path = ../.gitconfig'
+warns "includeIf" '[includeIf "gitdir:~/a]b/"]' '	path = ../.gitconfig'
+warns "hooksPath .git/hooks/../x" '[core]' '	hooksPath = .git/hooks/../x'
+ln -s "$W/real" "$HOME/link"
+warns "symlink outside that leads into the workspace" '[core]' '	hooksPath = ~/link'
+quiet "hooksPath outside" '[core]' '	hooksPath = ~/hooks'
+quiet "hooksPath .git/hooks" '[core]' '	hooksPath = .git/hooks'
+quiet "hooksPath /dev/null" '[core]' '	hooksPath = /dev/null'
+quiet "commented out" '[core]' '#	hooksPath = .husky'
+quiet "path in another section" '[submodule "x"]' '	path = lib/x'
+
 # --------------------------------------------------------------- summary --
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 ((FAIL == 0))

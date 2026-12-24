@@ -763,6 +763,67 @@ git_worktree_config() {
   grep -qiE '^[[:space:]]*worktreeconfig[[:space:]]*=[[:space:]]*(true|yes|on|1)[[:space:]]*$' "$1/config" 2>/dev/null
 }
 
+# Prints "key<TAB>value" for each core.hooksPath, include.path and
+# includeIf.*.path in git config file $1. Parsed here and not by git, for the
+# same reason. Line continuations are not supported.
+git_config_paths() {
+  awk '
+    {
+      line = $0; sub(/^[ \t]+/, "", line)
+      if (match(line, /^\[[^]"]*("([^"\\]|\\.)*")?[ \t]*\]/)) {
+        sec = tolower(substr(line, 2, RLENGTH - 2)); sub(/[ \t".].*/, "", sec)
+        line = substr(line, RLENGTH + 1); sub(/^[ \t]+/, "", line)
+      }
+      eq = index(line, "=")
+      if (!eq || line ~ /^[#;]/) next
+      key = tolower(substr(line, 1, eq - 1)); gsub(/[ \t]/, "", key)
+      if (sec == "core" && key == "hookspath") key = "core.hooksPath"
+      else if ((sec == "include" || sec == "includeif") && key == "path") key = "include.path"
+      else next
+      raw = substr(line, eq + 1); val = ""; quoted = 0
+      sub(/^[ \t]+/, "", raw); sub(/[ \t\r]+$/, "", raw)
+      for (i = 1; i <= length(raw); i++) {
+        c = substr(raw, i, 1)
+        if (c == "\\") { i++; val = val substr(raw, i, 1) }
+        else if (c == "\"") quoted = !quoted
+        else if (!quoted && (c == "#" || c == ";")) { sub(/[ \t]+$/, "", val); break }
+        else val = val c
+      }
+      if (val != "") print key "\t" val
+    }' "$1" 2>/dev/null || true
+}
+
+# Warn about hooks directories and config files that the git config of
+# workspace $1 names in the workspace, outside what is mounted read-only.
+git_path_warnings() { # ws
+  local ws=$1 g="$1/.git" f key val path real p
+  local -a files=("$g/config")
+  if git_worktree_config "$g"; then files+=("$g/config.worktree"); fi
+  for f in "${files[@]}"; do
+    while IFS=$'\t' read -r key val; do
+      # shellcheck disable=SC2088  # git expands the ~, not the shell
+      case $val in
+        /*)    path=$val ;;
+        '~/'*) path=$HOME/${val:2} ;;
+        *)     # hooksPath is relative to the worktree, include.path to the file
+               if [[ $key == core.hooksPath ]]; then path=$ws/$val; else path=$g/$val; fi ;;
+      esac
+      # As written and with symlinks resolved: the agent can replace a symlink
+      # in the workspace, and a path elsewhere can lead back into it.
+      real=$(realpath -m -- "$path"); path=$(realpath -ms -- "$path")
+      for p in "$path" "$real"; do
+        case $p in
+          "$g"/hooks|"$g"/hooks/*|"$g"/info/*) ;;
+          "$ws"|"$ws"/*)
+            printf -v p '%q' "$p"
+            warn "$key in $f names $p, which the agent can write; git on the host runs $([[ $key == core.hooksPath ]] && echo "the hooks in it" || echo "commands configured there"). Check it before using git there"
+            break ;;
+        esac
+      done
+    done < <(git_config_paths "$f")
+  done
+}
+
 # Checksum of objects/info/alternates in git dir $1, "none" without one.
 # git reads objects from the directories it names, also other repositories
 # on the host. It cannot be mounted read-only: the agent can rename
@@ -866,6 +927,7 @@ git_warnings() { # name ws
   if [[ $label == protected && $(agent_label "$name" paddock.git-info) != protected ]]; then
     warn "$g/info is not mounted read-only in '$name' (created by an older paddock?); run 'paddock recreate $name' to protect it"
   fi
+  git_path_warnings "$ws"
   # A planted rebase runs its exec lines on 'git rebase --continue' (also
   # the Continue button of an editor). Linked worktrees rebase in their dir.
   # Worktree names are the agent's, hence %q (see nested_git_dirs).
