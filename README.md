@@ -130,7 +130,7 @@ own home volume `pd-web-home` and survives `stop`/`start` and `recreate`
 | --- | --- |
 | `create <tool> <name> <path> [--domains d1,d2] [--packages p1,p2] [--settings s1,s2]` | create (not started). The tool is fixed for the instance. Refuses some paths, see [Workspace paths](#workspace-paths) |
 | `start <name>` / `stop <name>` | idempotent; proxy first, then agent. An instance started with `start` keeps running until `stop` |
-| `stop --all` | stops every running instance |
+| `stop --all` | stops every running instance; continues past failures and exits 1 if any |
 | `check <name>` | the git and tool-settings warnings of `start`/`stop`, on demand: run it before git or the tool on the host while the agent works. Exits 1 if it warns, see [Git](#git) |
 | `attach <name> [--yolo] [-- tool args]` | runs the tool's command; starts the instance if needed, see [Stopping](#stopping). `--yolo` adds the tool's `yolo_args` (for Claude Code `--dangerously-skip-permissions`) and prints a warning |
 | `shell <name>` | bash in the agent as the unprivileged user |

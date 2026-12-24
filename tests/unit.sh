@@ -77,6 +77,15 @@ has_not "does not claim success" "recreated containers"
 has "continues with b" "could not recreate 'b'"
 has "counts the failures" "2 instance(s) not recreated"
 
+section "stop --all"
+setup a b
+echo gone >"$CFG/instances/a/tool"
+run stop --all
+rc_is "fails when an instance has an unknown tool" 1
+called "stops a" "stop -t 5 pd-a-agent"
+called "still stops b" "stop -t 5 pd-b-agent"
+has "reports b as stopped" "instance 'b' stopped"
+
 # --------------------------------------------------------------- summary --
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 ((FAIL == 0))

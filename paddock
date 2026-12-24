@@ -1289,7 +1289,7 @@ cmd_start() {
 }
 
 cmd_stop() {
-  local all=0 name="" n
+  local all=0 name="" n nfail=0
   while (($#)); do
     case $1 in
       -a|--all) all=1 ;;
@@ -1303,9 +1303,11 @@ cmd_stop() {
     for n in $(all_instance_names | sort -u); do
       [[ $n =~ $NAME_RE ]] || continue
       ctr_running "$(agent_ctr "$n")" || ctr_running "$(proxy_ctr "$n")" || continue
-      stop_instance "$n"
-      info "instance '$n' stopped"
+      try stop_instance "$n"
+      if ((TRY_RC == 0)); then info "instance '$n' stopped"
+      else warn "stopping '$n' or checking its workspace failed"; nfail=$((nfail + 1)); fi
     done
+    ((nfail == 0)) || die "$nfail instance(s) with errors"
     return 0
   fi
   [[ -n $name ]] || die "usage: paddock stop <name> | --all"
