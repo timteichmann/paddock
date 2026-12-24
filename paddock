@@ -783,12 +783,17 @@ agent_label() {
 }
 
 # Up to 5 nested .git entries (directories or files) below workspace $1,
-# relative to it; a 6th line "..." if there are more. The top-level .git is
-# skipped, and so is what lies inside any .git.
+# relative to it, one per line; a 6th line "..." if there are more. The
+# top-level .git is skipped, and so is what lies inside any .git. The agent
+# chooses the names: %q keeps control characters off the user's terminal.
 nested_git_dirs() {
-  local ws=$1
-  find "$ws" -mindepth 1 -name .git -prune -printf '%P\n' 2>/dev/null \
-    | grep -vxF .git | awk 'NR <= 5 { print; next } { print "..."; exit }' || true
+  local ws=$1 p n=0
+  while IFS= read -r -d '' p; do
+    [[ $p == .git ]] && continue
+    n=$((n + 1))
+    ((n <= 5)) || { echo "..."; break; }
+    printf '%q\n' "$p"
+  done < <(find "$ws" -mindepth 1 -name .git -prune -printf '%P\0' 2>/dev/null)
 }
 
 # --------------------------------------------------------- protected paths --
@@ -844,7 +849,7 @@ protect_check() { # name ws [warn-only]
 # Warnings about git state in workspace $2 that the mounts cannot cover: git
 # on the host would run commands configured there (core.fsmonitor, hooks, ...).
 git_warnings() { # name ws
-  local name=$1 ws=$2 g="$2/.git" label d nested
+  local name=$1 ws=$2 g="$2/.git" label d nested q
   # Nested repositories (also submodule checkouts, whose .git is a file the
   # agent can point anywhere). `git status` or `git add` in the workspace runs
   # git in each submodule the index lists, with that repository's config.
@@ -863,9 +868,11 @@ git_warnings() { # name ws
   fi
   # A planted rebase runs its exec lines on 'git rebase --continue' (also
   # the Continue button of an editor). Linked worktrees rebase in their dir.
+  # Worktree names are the agent's, hence %q (see nested_git_dirs).
   for d in "$g"/rebase-merge "$g"/worktrees/*/rebase-merge; do
+    printf -v q '%q' "$d/git-rebase-todo"
     if grep -qE '^[[:space:]]*(x|exec)([[:space:]]|$)' "$d/git-rebase-todo" 2>/dev/null; then
-      warn "$d/git-rebase-todo has exec lines; 'git rebase --continue' on the host runs them as commands. Check them, or run 'git rebase --abort'"
+      warn "$q has exec lines; 'git rebase --continue' on the host runs them as commands. Check them, or run 'git rebase --abort'"
     fi
   done
   # Replace refs make git log, show and diff on the host show other content
@@ -896,11 +903,12 @@ git_warnings() { # name ws
   # A linked worktree's commondir normally names this .git ("../.."); its
   # config.worktree is read when extensions.worktreeConfig is on.
   for d in "$g"/worktrees/*/; do
+    printf -v q '%q' "${d%/}"
     if [[ -e $d/commondir && $(cat "$d/commondir" 2>/dev/null) != ../.. ]]; then
-      warn "${d%/}/commondir names another directory; git in that worktree reads config and hooks from there"
+      warn "$q/commondir names another directory; git in that worktree reads config and hooks from there"
     fi
     if [[ -e $d/config.worktree ]] && git_worktree_config "$g"; then
-      warn "${d%/}/config.worktree is writable by the agent; check it before using git in that worktree"
+      warn "$q/config.worktree is writable by the agent; check it before using git in that worktree"
     fi
   done
   if git_worktree_config "$g"; then

@@ -86,6 +86,31 @@ called "stops a" "stop -t 5 pd-a-agent"
 called "still stops b" "stop -t 5 pd-b-agent"
 has "reports b as stopped" "instance 'b' stopped"
 
+section "check: git state"
+setup a
+W=$T/ws/a
+mkdir -p "$W/.git/hooks" "$W/.git/info" "$W/.git/objects/info" "$W/.git/refs"
+printf '[core]\n\tbare = false\n' >"$W/.git/config"
+run check a
+rc_is "clean repository passes" 0
+mkdir -p "$W/sub/.git"
+run check a
+rc_is "nested repository fails" 1
+has "names it" "(sub/.git)"
+rm -r "$W/sub"
+mkdir -p "$W/"$'x\r\e[2Ky/.git' "$W/.git/worktrees/"$'w\e[2K'
+echo /elsewhere >"$W/.git/worktrees/"$'w\e[2K/commondir'
+run check a
+has "still warns about a name with control characters" "nested git repositories"
+has "warns about the worktree" "commondir names another directory"
+has_not "prints no escape character" $'\e'
+has_not "prints no carriage return" $'\r'
+rm -r "$W/"$'x\r\e[2Ky' "$W/.git/worktrees"
+mkdir -p "$W"/{1,2,3,4,5,6,7}/.git
+run check a
+has "shortens a long list" "...)"
+rm -r "$W"/[1-7]
+
 # --------------------------------------------------------------- summary --
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 ((FAIL == 0))
