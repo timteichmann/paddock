@@ -418,6 +418,18 @@ check_workspace_overlap() { # name ws
   done
 }
 
+# relabel=Z gives the workspace an SELinux label private to one container, so
+# with a shared workspace only the instance started last could use it.
+relabel_warning() { # name ws
+  local d other
+  [[ ${CFG[relabel]} == Z ]] || return 0
+  for d in "$INSTANCES_DIR"/*/; do
+    other=$(basename "$d")
+    [[ $other != "$1" && $(cat "$d/workspace" 2>/dev/null) == "$2" ]] || continue
+    warn "instance '$other' uses the same workspace, but relabel=Z allows only one container to use it; set relabel=z in $CONFIG_DIR/config and recreate both"
+  done
+}
+
 # The instance's workspace, checked again before its containers are created
 # or started: it must still resolve to the path chosen at create.
 verify_workspace() { # name -> prints ws
@@ -1011,6 +1023,7 @@ create_containers() {
   img=$(instance_image "$name")
   podman image exists "$img" || die "image $img not found; run 'paddock recreate $name'"
   ws=$(verify_workspace "$name")
+  relabel_warning "$name" "$ws"
   ip=$(proxy_ip "$name")
   uid=$(id -u); gid=$(id -g)
   generate_proxy_config "$name"

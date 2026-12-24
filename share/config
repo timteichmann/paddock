@@ -7,7 +7,8 @@ proxy_memory=256m
 proxy_cpus=0.5
 proxy_pids_limit=256
 # SELinux relabel flag for bind mounts: empty (hosts without SELinux), z or Z
-# (Fedora and other SELinux-enforcing hosts).
+# (Fedora and other SELinux-enforcing hosts). Z lets only one instance use a
+# workspace; use z if instances share one.
 relabel=
 # Stop an instance that attach or shell started when its last session ends
 # (yes/no). An instance started with `paddock start` keeps running.

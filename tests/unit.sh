@@ -159,6 +159,20 @@ has_not "no warning once it is gone" "still allowed"
 run domains a rm api.anthropic.com
 has "warns about a domain of the tool" "still allowed by api.anthropic.com, for all claude instances"
 
+section "relabel with a shared workspace"
+setup a b
+cp "$CFG/instances/a/workspace" "$CFG/instances/b/workspace"
+echo relabel=Z >"$CFG/config"
+run recreate a
+has "Z warns" "instance 'b' uses the same workspace"
+echo relabel=z >"$CFG/config"
+run recreate a
+has_not "z does not" "uses the same workspace"
+setup a b
+echo relabel=Z >"$CFG/config"
+run recreate a
+has_not "Z with separate workspaces does not" "uses the same workspace"
+
 # --------------------------------------------------------------- summary --
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 ((FAIL == 0))

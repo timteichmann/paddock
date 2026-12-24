@@ -30,7 +30,8 @@ Any Linux distribution with:
   delegated to your user (the systemd default on current distributions)
 
 On SELinux-enforcing hosts (e.g. Fedora), set `relabel=Z` in
-`~/.config/paddock/config`. No root and no sudo at runtime.
+`~/.config/paddock/config`, or `relabel=z` if instances share a workspace (`Z`
+allows only one container to use it). No root and no sudo at runtime.
 On Arch Linux, the [package](#arch-linux-package) pulls in everything.
 
 `paddock doctor` checks all of this and says what is missing and how to fix it.
@@ -327,7 +328,8 @@ ignored with a warning.
 - the paddock config dir, the data dir or the directory of the `paddock`
   script (e.g. a checkout you run `./paddock` from)
 - `$XDG_CONFIG_HOME`, `$XDG_DATA_HOME`, `$XDG_RUNTIME_DIR` and Podman's storage
-- another instance's workspace (two instances may share the same workspace)
+- another instance's workspace (two instances may share the same
+  workspace; on SELinux hosts this needs `relabel=z`)
 
 The workspace is checked again before its containers are created or started:
 if it now resolves to a different path, e.g. because a directory in the path
