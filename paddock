@@ -324,6 +324,7 @@ merge_env_file() {
     key=${line%%=*}
     [[ $key =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "$f:$n: invalid variable name '$key'"
     [[ -v _env[$key] ]] || _order+=("$key")
+    # shellcheck disable=SC2004  # an associative array: without $, the key is "key"
     _env[$key]=${line#*=}
   done <"$f"
 }
