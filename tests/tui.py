@@ -562,17 +562,28 @@ def split(tmp):
     check("warnings that were accepted do not come again", t.prints("same-42"), t.out)
     enter_agent()
     (r / "ws/sub/.git").mkdir(parents=True)
-    # The question covers what the host's shell printed. That is drawn again once
-    # the question is closed, and only then keys go to a pane.
+    def answer(k):
+        """Answers the question. It goes to a pane before it is closed, and until
+        then it gets the keys. It runs in the only child of the server without a pane."""
+        server = tmux("display-message", "-p", "#{pid}")
+        children = Path(f"/proc/{server}/task/{server}/children").read_text().split()
+        (question,) = set(children) - set(tmux("list-panes", "-F", "#{pane_pid}").split())
+        ended = os.pidfd_open(int(question))
+        t.keys(k)
+        wait_for(ended)
+        tmux("display-popup", "-C")  # if tmux has not noticed yet
+
+    # After each answer, what a pane prints tells which one has the keys, and that
+    # nothing of the question is still to be read from the terminal.
     for how, enter in ("F6", F6), ("a click", "\x1b[<0;150;10M\x1b[<0;150;10m"):
         t.keys(enter)
         check(f"new ones come with {how}", t.prints("Go to it anyway?"))
-        t.keys("\n")
-        check("... and no goes back to the agent", t.prints("same-42") and panes(["agent*", "host"]))
+        answer("\n")
+        t.keys(f"no to {how}\n")
+        check("... and no goes back to the agent", t.prints(f"<no to {how}>") and panes(["agent*", "host"]))
     t.keys(F6)
     t.prints("Go to it anyway?")
-    t.keys("y\n")
-    t.prints("same-42")
+    answer("y\n")
     t.keys("echo go-$((40+2))\n")
     check("... and yes goes to the host", t.prints("go-42") and panes(["agent", "host*"]))
     shutil.rmtree(r / "ws/sub")
