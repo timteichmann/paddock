@@ -67,7 +67,12 @@ case "$1 ${2-}" in
   "rm "*) log "$@"; remove ctr "${@:2}" ;;
   "network rm") log "$@"; remove net "${@:3}" ;;
   "volume rm") log "$@"; remove vol "${@:3}" ;;
-  "ps "*) list ctr "$@" ;;
+  "ps "*)
+    if [[ $* == *.State* ]]; then
+      for n in $(list ctr "$@"); do
+        if [[ -e $STUB/run/$n ]]; then echo "$n|running"; else echo "$n|created"; fi
+      done
+    else list ctr "$@"; fi ;;
   "network ls") list net "$@" ;;
   "volume ls") list vol "$@" ;;
   "network inspect") [[ -e $STUB/net/$(last "$@") ]] && echo "fd00::/64 10.89.1.0/24 " ;;

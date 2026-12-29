@@ -27,5 +27,7 @@ pub mod quote;
 pub mod session;
 pub mod signals;
 pub mod sys;
+#[cfg(feature = "tui")]
+pub mod tui;
 pub mod validate;
 pub mod workspace;

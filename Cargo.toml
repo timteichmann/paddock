@@ -11,9 +11,15 @@ publish = false
 # Few dependencies on purpose: this is a security tool.
 [dependencies]
 libc = "0.2"
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"], optional = true }
 serde_json = "1"
 sha2 = "0.11"
 signal-hook = "0.4"
+
+[features]
+default = ["tui"]
+# `paddock tui`; brings most of the dependencies.
+tui = ["dep:ratatui"]
 
 [profile.release]
 lto = true
