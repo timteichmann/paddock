@@ -307,6 +307,12 @@ def split(tmp):
     r, stub, cfg, env = setup(tmp)
     env |= {"SHELL": "/bin/bash", "XDG_RUNTIME_DIR": str(r / "run")}
     (r / "run").mkdir()
+    # The agent could put programs into the workspace.
+    env["PATH"] = f".:{env['PATH']}:"
+    (r / "ws").mkdir(exist_ok=True)
+    for name in "tmux", "sh", "podman", "cat", "wc":
+        (r / "ws" / name).write_text(f"#!/bin/bash\ntouch {r}/planted-{name}\n")
+        (r / "ws" / name).chmod(0o755)
     (stub / "hangup").touch()
     calls = lambda: (stub / "calls").read_text()
     t = Tui(env, "tui", columns=200)
@@ -373,6 +379,7 @@ def split(tmp):
     check("... after the instance was stopped", "stop -t 5 pd-a-agent" in calls(), calls()[-300:])
     t.keys("\n")
     check("Enter returns to the TUI", back(), t.out)
+    check("no program in the workspace was run", not list(r.glob("planted-*")), list(r.glob("planted-*")))
 
     attach()
     panes(["agent*", "host"])

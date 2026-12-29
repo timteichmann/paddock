@@ -5,7 +5,7 @@
 //! tmux. tmux draws the panes, so that no code of ours has to interpret what
 //! the agent prints.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -62,8 +62,15 @@ fn version(output: &str) -> Option<(u32, u32)> {
     Some((major.parse().ok()?, minor[..digits].parse().ok()?))
 }
 
-fn have_tmux() -> bool {
-    let out = Command::new("tmux").arg("-V").stdin(Stdio::null()).output();
+/// $PATH without relative entries: the panes start in the workspace, where the
+/// agent could have put programs. An empty entry is the current directory too.
+fn safe_path(path: &OsStr) -> OsString {
+    let dirs = std::env::split_paths(path).filter(|d| d.is_absolute());
+    std::env::join_paths(dirs).unwrap_or_default()
+}
+
+fn have_tmux(path: &OsStr) -> bool {
+    let out = Command::new("tmux").env("PATH", path).arg("-V").stdin(Stdio::null()).output();
     out.is_ok_and(|o| version(&String::from_utf8_lossy(&o.stdout)) >= Some(TMUX))
 }
 
@@ -94,7 +101,8 @@ pub fn command(ctx: &Ctx, args: &[&str]) -> Res<Option<Command>> {
     let ["attach", name, ..] = args else { return Ok(None) };
     let Ok(width) = ctx.cfg("split_width").parse::<u16>() else { return Ok(None) };
     let Some(config) = ctx.data_file("tmux.conf") else { return Ok(None) };
-    if !have_tmux() {
+    let path = safe_path(&std::env::var_os("PATH").unwrap_or_default());
+    if path.is_empty() || !have_tmux(&path) {
         return Ok(None);
     }
     let ws = ctx.existing_instance(name)?.verify_workspace()?;
@@ -106,7 +114,7 @@ pub fn command(ctx: &Ctx, args: &[&str]) -> Res<Option<Command>> {
 
     let mut c = Command::new("tmux");
     // A server of its own, also inside another tmux.
-    c.env_remove("TMUX").env_remove("TMUX_PANE");
+    c.env("PATH", path).env_remove("TMUX").env_remove("TMUX_PANE");
     c.args(socket).arg("-f").arg(config);
     // The panes start in tmux's directory. Not with -c, which expands formats.
     c.current_dir(ws);
@@ -129,6 +137,14 @@ fn quoted(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn safe_path() {
+        let safe = |p: &str| super::safe_path(p.as_ref());
+        assert_eq!(safe(".:/usr/bin::bin:/bin:"), "/usr/bin:/bin");
+        assert_eq!(safe("."), "");
+        assert_eq!(safe(""), "");
+    }
+
     #[test]
     fn version() {
         let v = ["tmux 3.5a\n", "tmux 3.2", "tmux next-3.10", "tmux 2.9a", "tmux master", ""];
