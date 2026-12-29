@@ -306,7 +306,7 @@ s_git_state() {
   ready; local w=$R/ws/a g=$R/ws/a/.git old=""; repo "$w"; p create claude a "$w"
   state() { # what was done before
     local new; new=$("$PADDOCK" check a --state 2>&1 | sed -n '$s/^paddock: state //p')
-    [[ $new == "$old" ]] && echo "$1: same" || echo "$1: ${new:+another }${new:-none}" | sed -E 's/[0-9a-f]{64}/state/'
+    if [[ $new == "$old" ]]; then echo "$1: same"; else echo "$1: ${new:+another state}"; fi
     old=$new
   }
   state clean; p check a --state
