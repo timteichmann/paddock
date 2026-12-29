@@ -25,6 +25,21 @@ paddock: no problems found in ROOT/ws/a
 $ paddock check a
 paddock: warning: ROOT/ws/a/.git/worktrees/w/commondir names another directory; git in that worktree reads config and hooks from there
 -> 1
+$ paddock check a
+paddock: warning: ROOT/ws/a/.git has replace refs (refs/replace); git log, show and diff on the host can show other content than what is committed and pushed. Use 'git --no-replace-objects' or set core.useReplaceRefs=false, and check them
+-> 1
+$ paddock check a
+paddock: warning: ROOT/ws/a/.git has replace refs (refs/replace); git log, show and diff on the host can show other content than what is committed and pushed. Use 'git --no-replace-objects' or set core.useReplaceRefs=false, and check them
+-> 1
+$ paddock check a
+paddock: warning: ROOT/ws/a/.git/modules has submodule repositories; their config and hooks are writable by the agent. Check them before using git on the host
+-> 1
+$ paddock check a
+paddock: warning: ROOT/ws/a/.git/modules has submodule repositories; their config and hooks are writable by the agent. Check them before using git on the host
+-> 1
+$ paddock check a
+paddock: warning: ROOT/ws/a/.git/modules has submodule repositories; their config and hooks are writable by the agent. Check them before using git on the host
+-> 1
 === podman
 network create --internal --disable-dns -o isolate=true --label paddock.instance=a pd-a-int 
 network create -o isolate=true --label paddock.instance=a pd-a-ext 
@@ -58,7 +73,6 @@ create --name pd-b-agent --label paddock.instance=b --init --stop-timeout 5 --us
 -rw-r--r-- ROOT/home/.config/paddock/instances/b/workspace -> 
 -rw-r--r-- ROOT/ws/a/.git/commondir -> 
 -rw-r--r-- ROOT/ws/a/.git/config -> 
--rw-r--r-- ROOT/ws/a/1/w/commondir -> 
 -rw-r--r-- ROOT/ws/b/HEAD -> 
 -rw-r--r-- ROOT/ws/b/objects -> 
 -rw-r--r-- ROOT/ws/b/refs -> 
@@ -76,12 +90,9 @@ drwxr-xr-x ROOT/ws/a/.git/objects ->
 drwxr-xr-x ROOT/ws/a/.git/objects/info -> 
 drwxr-xr-x ROOT/ws/a/.git/refs -> 
 drwxr-xr-x ROOT/ws/a/.git/worktrees -> 
-drwxr-xr-x ROOT/ws/a/1 -> 
-drwxr-xr-x ROOT/ws/a/1/w -> 
 drwxr-xr-x ROOT/ws/a/d -> 
 drwxr-xr-x ROOT/ws/b -> 
 drwxr-xr-x ROOT/ws/b/.claude -> 
-lrwxrwxrwx ROOT/ws/a/.git/worktrees/w -> ../../1/w
 --- ROOT/home/.config/paddock/images
 claude=2.0.0
 --- ROOT/home/.config/paddock/instances/a/domains.txt

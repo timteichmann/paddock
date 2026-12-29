@@ -282,6 +282,14 @@ s_git_hidden() {
   # Linked worktrees, which can be outside of the workspace.
   mkdir "$g/worktrees/w"; p check a; echo ../.. >"$g/worktrees/w/commondir"; p check a
   mkdir "$w/1"; mv "$g/worktrees/w" "$w/1/w"; ln -s ../../1/w "$g/worktrees/w"; p check a
+  del "$g/worktrees/w" "$w/1"
+  # Symlinks, which git follows.
+  mkdir "$w/2"; echo >"$w/2/x"
+  ln -s ../../2 "$g/refs/replace"; p check a; del "$g/refs/replace"
+  mkdir "$g/refs/replace"; ln -s ../../../2/x "$g/refs/replace/x"; p check a; del "$g/refs/replace"
+  mkdir -p "$g/modules/m"; ln -s x "$g/modules/m/config"; p check a; del "$g/modules/m"/config
+  ln -s ../../2 "$g/modules/n"; p check a; del "$g/modules"; ln -s ../2 "$g/modules"; p check a
+  del "$g/modules" "$w/2"
 }
 
 # Paths in .git/config: those the agent can write to are reported.

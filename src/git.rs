@@ -520,7 +520,7 @@ impl Instance<'_> {
             Untrusted::Bad => true,
             Untrusted::Missing => false,
         };
-        if packed || finds(&g.join("refs/replace"), &["-type", "f"]) {
+        if packed || finds(&g.join("refs/replace"), &["!", "-type", "d"]) {
             warn(format!(
                 "{shown} has replace refs (refs/replace); git log, show and diff on the host can show other content than what is committed and pushed. Use 'git --no-replace-objects' or set core.useReplaceRefs=false, and check them"
             ));
@@ -557,7 +557,9 @@ impl Instance<'_> {
             ));
         }
         // Submodule repositories keep their own config and hooks here.
-        if finds(&g.join("modules"), &["-name", "config", "-type", "f"]) {
+        // No symlinks are expected there, and find does not follow them.
+        let config = ["(", "-name", "config", "!", "-type", "d", "-o", "-type", "l", ")"];
+        if finds(&g.join("modules"), &config) {
             warn(format!(
                 "{shown}/modules has submodule repositories; their config and hooks are writable by the agent. Check them before using git on the host"
             ));
