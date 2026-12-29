@@ -654,6 +654,19 @@ def split(tmp):
     t.prints("Press Enter")
     t.keys("\n")
     t.shows("paddock instances")
+    (cfg / "config").unlink()
+    for version, splits in ("3.2a", False), ("3.3", True):
+        (r / "bin/tmux").write_text(f'#!/bin/bash\n[[ $1 != -V ]] || {{ echo "tmux {version}"; exit; }}\nexec {shutil.which("tmux")} "$@"\n')
+        (r / "bin/tmux").chmod(0o755)
+        t.keys("qy")
+        t.ends()
+        t = Tui(env, "tui", columns=200)
+        socket = ["-L", f"paddock-{t.pid}"]
+        check(f"tmux {version} is {'used' if splits else 'too old'}", attach() and (tmux("list-sessions") != "") == splits, t.out)
+        t.keys("quit\n")
+        t.prints("Press Enter")
+        t.keys("\n")
+        t.shows("paddock instances")
     t.keys("qy")
     t.ends()
 

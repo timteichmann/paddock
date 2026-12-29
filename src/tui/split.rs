@@ -14,8 +14,9 @@ use ratatui::crossterm::terminal;
 use crate::config::Ctx;
 use crate::ui::Res;
 
-/// The oldest tmux that understands share/tmux.conf.
-const TMUX: (u32, u32) = (3, 2);
+/// The oldest tmux that keeps the agent from the terminal: 3.2 always passes on what
+/// is wrapped for that, such as a question for the clipboard.
+const TMUX: (u32, u32) = (3, 3);
 
 /// Runs `paddock attach`, given as arguments. Then waits for Enter, but not
 /// after F8 if the workspace has no warnings to read, and ends the host's shell

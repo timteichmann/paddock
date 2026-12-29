@@ -73,7 +73,7 @@ each. In scripts and pipes, `paddock` without a command prints the help.
 
 ### A shell of the host next to the agent
 
-If tmux 3.2 or newer is installed, `Enter` and `Y` run the agent in tmux. When the terminal
+If tmux 3.3 or newer is installed, `Enter` and `Y` run the agent in tmux. When the terminal
 has at least 160 columns, or as soon as you enlarge it to that, a shell of the host opens in
 the workspace, to the right of the agent: for `git push`, tests and the like. `split_width`
 in `~/.config/paddock/config` sets the number of columns; empty turns tmux and the shell
