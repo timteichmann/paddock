@@ -164,6 +164,8 @@ own home volume `pd-web-home` and survives `stop`/`start` and `recreate`
 - `a` allows the host of the selected denied request, or of the last denied one if
   none is selected. It asks first and shows the exact domain: `y` allows that, `w`
   also its subdomains. The agent chooses which hosts show up here, so check the name.
+- `l` shows the allowlist instead of the log, and where each entry comes from. There
+  `a` adds a domain and `-` removes the selected one, if it is the instance's own.
 - `d` shows denied requests only, `m` all messages, `q` quits. Instances keep
   running.
 

@@ -11,7 +11,7 @@ use ratatui::widgets::{ListState, TableState};
 
 use crate::config::Summary;
 use crate::domains::covering;
-use crate::proxy::Access;
+use crate::proxy::{Access, Source};
 use crate::validate::normalize_domain;
 
 /// Requests kept of a proxy log.
@@ -22,8 +22,8 @@ pub struct Row {
     pub summary: Summary,
     /// State of the proxy container.
     pub proxy: String,
-    /// Domains the instance may reach, from all sources.
-    pub allowlist: Vec<String>,
+    /// Domains the instance may reach, and where each entry comes from.
+    pub allowlist: Vec<(Source, String)>,
     /// What `attach --yolo` adds to the tool's command; empty if it has none.
     pub yolo_args: String,
 }
@@ -31,7 +31,8 @@ pub struct Row {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Focus {
     Instances,
-    Log,
+    /// The pane below: the log or the allowlist.
+    Lower,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +51,11 @@ pub enum Dialog {
     Allow {
         instance: String,
         host: String,
+    },
+    AddDomain {
+        instance: String,
+        typed: String,
+        error: String,
     },
 }
 
@@ -75,6 +81,9 @@ pub struct App {
     /// Leave once the background command ends.
     pub quitting: bool,
     pub denied_only: bool,
+    /// Show the allowlist instead of the log.
+    pub allowlist: bool,
+    pub allowlist_state: ListState,
     pub table: TableState,
     pub list: ListState,
     log: VecDeque<(u64, Access)>,
@@ -97,6 +106,8 @@ impl App {
             busy: None,
             quitting: false,
             denied_only: false,
+            allowlist: false,
+            allowlist_state: ListState::default(),
             table: TableState::default(),
             list: ListState::default(),
             log: VecDeque::new(),
@@ -120,6 +131,7 @@ impl App {
             self.select(old);
         }
         self.sync_table();
+        self.sync_allowlist(0);
     }
 
     fn sync_table(&mut self) {
@@ -131,6 +143,15 @@ impl App {
         let row = self.rows.get(i.min(self.rows.len().saturating_sub(1)));
         self.selected = row.map(|r| r.summary.name.clone());
         self.sync_table();
+        self.allowlist_state = ListState::default();
+        self.sync_allowlist(0);
+    }
+
+    /// Moves the selection in the allowlist, and keeps it within the list.
+    fn sync_allowlist(&mut self, by: isize) {
+        let last = self.row().and_then(|r| r.allowlist.len().checked_sub(1));
+        let i = self.allowlist_state.selected().unwrap_or(0).saturating_add_signed(by);
+        self.allowlist_state.select(last.map(|last| i.min(last)));
     }
 
     pub fn message(&mut self, m: impl Into<String>) {
@@ -203,8 +224,8 @@ impl App {
             KeyCode::Char('m') => self.dialog = Some(Dialog::Messages(0)),
             KeyCode::Tab | KeyCode::BackTab => {
                 self.focus = match self.focus {
-                    Focus::Instances => Focus::Log,
-                    Focus::Log => Focus::Instances,
+                    Focus::Instances => Focus::Lower,
+                    Focus::Lower => Focus::Instances,
                 }
             }
             KeyCode::Up | KeyCode::Char('k') => self.move_by(-1),
@@ -212,10 +233,23 @@ impl App {
             KeyCode::PageUp => self.move_by(-10),
             KeyCode::PageDown => self.move_by(10),
             KeyCode::Home => self.move_by(isize::MIN),
-            KeyCode::End if self.focus == Focus::Log => self.cursor = None,
+            KeyCode::End if self.focus == Focus::Lower && !self.allowlist => self.cursor = None,
             KeyCode::End => self.move_by(isize::MAX),
-            KeyCode::Char('d') => self.denied_only = !self.denied_only,
+            KeyCode::Char('d') if !self.allowlist => self.denied_only = !self.denied_only,
+            KeyCode::Char('l') => {
+                self.allowlist = !self.allowlist;
+                self.focus = if self.allowlist { Focus::Lower } else { Focus::Instances };
+            }
+            KeyCode::Esc if self.allowlist => {
+                (self.allowlist, self.focus) = (false, Focus::Instances);
+            }
+            KeyCode::Char('a') if self.allowlist => {
+                let (typed, error) = Default::default();
+                self.dialog =
+                    self.name().map(|instance| Dialog::AddDomain { instance, typed, error });
+            }
             KeyCode::Char('a') => self.ask_allow(),
+            KeyCode::Char('-') | KeyCode::Delete if self.allowlist => return self.remove_domain(),
             KeyCode::Enter => return self.session("attach"),
             KeyCode::Char('b') => return self.session("shell"),
             KeyCode::Char('Y') => {
@@ -255,7 +289,8 @@ impl App {
 
     fn move_by(&mut self, by: isize) {
         match self.focus {
-            Focus::Log => self.move_cursor(by),
+            Focus::Lower if self.allowlist => self.sync_allowlist(by),
+            Focus::Lower => self.move_cursor(by),
             Focus::Instances => {
                 self.select(self.table.selected().unwrap_or(0).saturating_add_signed(by));
             }
@@ -290,6 +325,23 @@ impl App {
                     }
                 }
             },
+            (Dialog::AddDomain { instance, mut typed, .. }, KeyCode::Enter) => {
+                // Without surrounding blanks, as pasted.
+                typed = typed.trim().into();
+                match normalize_domain(&typed) {
+                    Ok(d) => return self.run(&["domains", &instance, "add", &d]),
+                    Err(e) => {
+                        let error = e.msg.unwrap_or_default();
+                        self.dialog = Some(Dialog::AddDomain { instance, typed, error });
+                    }
+                }
+            }
+            (Dialog::AddDomain { instance, mut typed, .. }, key) => {
+                if edit(&mut typed, key) {
+                    let error = String::new();
+                    self.dialog = Some(Dialog::AddDomain { instance, typed, error });
+                }
+            }
             // Any other key closes the dialog.
             _ => {}
         }
@@ -307,6 +359,21 @@ impl App {
         self.message(format!("$ {command}"));
         self.busy = Some(command);
         Some(Action::Run(args.iter().map(|a| a.to_string()).collect()))
+    }
+
+    /// Removes the selected entry of the allowlist, if it is the instance's own.
+    fn remove_domain(&mut self) -> Option<Action> {
+        let name = self.name()?;
+        let (source, domain) = self.row()?.allowlist.get(self.allowlist_state.selected()?)?.clone();
+        let file = match source {
+            Source::Instance => return self.run(&["domains", &name, "rm", &domain]),
+            Source::Tool => format!("tools/{}/domains.txt", self.row()?.summary.tool),
+            Source::Base => "domains.txt".into(),
+        };
+        self.message(format!(
+            "{domain} is not from the instance's own list but from {file}, for other instances too; to change that, put your own {file} into the config dir"
+        ));
+        None
     }
 
     /// Asks whether to allow the host of the selected request; while
@@ -331,7 +398,8 @@ impl App {
                 a.port
             ))
         } else {
-            covering(&row.allowlist, &host.to_ascii_lowercase()).map(|by| {
+            let allowed: Vec<String> = row.allowlist.iter().map(|(_, d)| d.clone()).collect();
+            covering(&allowed, &host.to_ascii_lowercase()).map(|by| {
                 format!("is already allowed by {by}; it may have been denied before that, or because it resolves to a private address")
             })
         };
@@ -373,7 +441,7 @@ pub mod tests {
                 workspace: format!("/home/u/src/{name}"),
             },
             proxy: state.into(),
-            allowlist: allowlist.iter().map(|s| s.to_string()).collect(),
+            allowlist: allowlist.iter().map(|s| (Source::Instance, s.to_string())).collect(),
             yolo_args: "--dangerous".into(),
         }
     }
@@ -441,6 +509,31 @@ pub mod tests {
         assert_eq!((a.dialog.clone(), press(&mut a, "ry")), (None, run(&["recreate", "web"])));
         a.busy = None;
         assert_eq!(press(&mut a, "c"), run(&["check", "web"]));
+    }
+
+    #[test]
+    fn allowlist() {
+        let mut a = app();
+        a.rows[0].allowlist =
+            vec![(Source::Tool, "t.org".into()), (Source::Instance, "i.org".into())];
+        assert_eq!(press(&mut a, "l-"), None);
+        assert!(a.messages[0].contains("tools/claude/domains.txt"));
+        assert_eq!(press(&mut a, "vv-"), run(&["domains", "api", "rm", "i.org"]));
+        a.busy = None;
+        assert_eq!(press(&mut a, "ax/y\n"), None);
+        assert!(matches!(&a.dialog, Some(Dialog::AddDomain { error, .. }) if !error.is_empty()));
+        for _ in 0..5 {
+            a.key(KeyCode::Backspace.into());
+        }
+        assert_eq!(press(&mut a, " .N.org\n"), run(&["domains", "api", "add", ".n.org"]));
+        // The selection stays within a list that got shorter.
+        a.set_rows(vec![row("api", "running", &["x.org"])]);
+        assert_eq!(a.allowlist_state.selected(), Some(0));
+        a.set_rows(vec![row("api", "running", &[])]);
+        a.busy = None;
+        assert_eq!(press(&mut a, "-"), None);
+        a.key(KeyCode::Esc.into());
+        assert!(!a.allowlist && a.dialog.is_none());
     }
 
     #[test]

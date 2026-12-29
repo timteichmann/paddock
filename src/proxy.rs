@@ -22,7 +22,7 @@ use crate::validate::Item;
 pub const PORT: u16 = 3128;
 
 /// Where an allowlist entry comes from.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Base,
     Tool,

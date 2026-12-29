@@ -25,6 +25,9 @@ c            check the workspace before using git on the host
 r            recreate, e.g. after changes of packages or settings
 D            remove the instance, with its login
 
+l            allowlist instead of the log, and back;
+             there a adds a domain, - removes the selected one
+
 a            allow the host of the selected denied request
              (of the last one if none is selected)
 d            show denied requests only
@@ -71,7 +74,11 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     ])
     .areas(f.area());
     instances(f, app, top);
-    proxy_log(f, app, log);
+    if app.allowlist {
+        allowlist(f, app, log)
+    } else {
+        proxy_log(f, app, log)
+    }
     if messages > 0 {
         message_pane(f, app, bottom);
     }
@@ -143,7 +150,7 @@ fn proxy_log(f: &mut Frame, app: &mut App, area: Rect) {
     if !app.following() {
         title.push_str("- End to follow ");
     }
-    let focused = app.focus == Focus::Log;
+    let focused = app.focus == Focus::Lower;
     let b = block(title, focused);
     let position = app.log_position();
     if position.is_none() {
@@ -160,6 +167,29 @@ fn proxy_log(f: &mut Frame, app: &mut App, area: Rect) {
     }
     f.render_stateful_widget(list, area, &mut state);
     app.list = state;
+}
+
+fn allowlist(f: &mut Frame, app: &mut App, area: Rect) {
+    let Some(row) = app.row() else {
+        return;
+    };
+    let title = format!(" allowlist {} - a add, - remove, Esc back ", row.summary.name);
+    let b = block(title, app.focus == Focus::Lower);
+    if row.allowlist.is_empty() {
+        f.render_widget(Paragraph::new("no domains").dim().block(b), area);
+        return;
+    }
+    let items: Vec<ListItem> = row
+        .allowlist
+        .iter()
+        .map(|(source, d)| {
+            let source = Span::from(format!("{:<10}", source.name()));
+            ListItem::new(Line::from(vec![source.dim(), Span::from(d.clone())]))
+        })
+        .collect();
+    let list =
+        List::new(items).block(b).highlight_style(Style::new().add_modifier(Modifier::REVERSED));
+    f.render_stateful_widget(list, area, &mut app.allowlist_state);
 }
 
 /// The end of the messages, wrapped, scrolled up by `up` lines.
@@ -201,7 +231,7 @@ fn status(f: &mut Frame, app: &App, area: Rect) {
         Some(b) if app.quitting => Line::from(format!("quitting when '{b}' is done")).yellow(),
         Some(b) => Line::from(format!("running '{b}' ...")).yellow(),
         None => Line::from(
-            "Enter attach  b shell  s start  x stop  a allow host  d denied only  ? all keys  q quit",
+            "Enter attach  b shell  s start  x stop  a allow host  l allowlist  ? all keys  q quit",
         )
         .dim(),
     };
@@ -238,6 +268,12 @@ fn dialog(f: &mut Frame, app: &App, d: &Dialog) {
             " remove ",
             format!(
                 "Remove '{name}'? This deletes its home volume with the login and the agent's history, and its configuration. The workspace is kept.\n\nType the name to confirm: {typed}_\n\nEnter  remove\nEsc    cancel"
+            ),
+        ),
+        Dialog::AddDomain { instance, typed, error } => (
+            " add a domain ",
+            format!(
+                "Domain that '{instance}' may reach (.example.com with all subdomains):\n\n{typed}_\n{error}\nEnter  add\nEsc    cancel"
             ),
         ),
         Dialog::Allow { instance, host } => (
@@ -301,8 +337,12 @@ mod tests {
     }
 
     #[test]
-    fn typed_name() {
+    fn allowlist_and_input() {
         let mut a = app();
+        press(&mut a, "l");
+        let s = screen(&mut a, 90, 20);
+        println!("{s}");
+        assert!(s.contains("instance  .ok.org"));
         press(&mut a, "D");
         press(&mut a, "ap");
         let s = screen(&mut a, 90, 20);
@@ -338,7 +378,7 @@ mod tests {
     #[test]
     fn small_screens_and_all_dialogs() {
         for (w, h) in [(1, 1), (10, 5), (40, 10), (200, 60)] {
-            for keys in ["", "?", "m", "x", "a", "Y", "r", "D"] {
+            for keys in ["", "?", "m", "x", "a", "Y", "r", "D", "l", "la"] {
                 let mut a = app();
                 a.add_access(access("CONNECT example.com 443 TCP_DENIED 403"));
                 press(&mut a, keys);

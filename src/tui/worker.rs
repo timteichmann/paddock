@@ -4,6 +4,7 @@
 //! Background work of the TUI: polling podman, following a proxy log and
 //! running paddock commands. Results arrive as events on a channel.
 
+use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -42,7 +43,11 @@ fn rows(ctx: &Ctx) -> Vec<Row> {
             proxy: proxy.into(),
             allowlist: Source::ALL
                 .into_iter()
-                .flat_map(|s| inst.domains_from(s).unwrap_or_default())
+                .flat_map(|s| {
+                    let l: BTreeSet<_> =
+                        inst.domains_from(s).unwrap_or_default().into_iter().collect();
+                    l.into_iter().map(move |d| (s, d))
+                })
                 .collect(),
             yolo_args: inst.load_tool().map(|t| t.yolo_args).unwrap_or_default(),
         });
