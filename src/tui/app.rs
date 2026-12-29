@@ -809,6 +809,7 @@ impl App {
                 );
                 self.ask_about("recreate", "Recreate the containers of", &note, &[]);
             }
+            KeyCode::Char('X') => self.ask_stop_all(),
             KeyCode::Char('R') => self.ask_recreate_outdated(),
             KeyCode::Char('D') => {
                 self.dialog = self.name().map(|name| Dialog::Remove { name, typed: String::new() });
@@ -840,6 +841,19 @@ impl App {
             _ => Action::Run(command_line),
         };
         self.ask(command, text, command, action);
+    }
+
+    fn ask_stop_all(&mut self) {
+        let runs = |r: &&Row| matches!(r.summary.state.as_str(), "running" | "partial");
+        let rows: Vec<&Row> = self.rows.iter().filter(runs).collect();
+        if rows.is_empty() {
+            return self.message("no instance is running");
+        }
+        let names: Vec<&str> = rows.iter().map(|r| r.summary.name.as_str()).collect();
+        let sessions = rows.iter().map(|r| r.sessions).sum();
+        let text = format!("Stop all instances: {}? {}", names.join(", "), ends(sessions));
+        let args = ["stop", "--all"].map(String::from);
+        self.ask("stop", text, "stop them", Action::Run(args.into()));
     }
 
     /// Asks whether to recreate every instance that needs it.
@@ -1618,6 +1632,15 @@ pub mod tests {
         a.select_next = Some("db".into());
         a.set_rows(rows());
         assert_eq!((names(&a).as_str(), a.name().unwrap().as_str()), ("api db web", "db"));
+    }
+
+    #[test]
+    fn stop_all() {
+        let mut a = app();
+        assert_eq!(press(&mut a, "Xy"), run(&["stop", "--all"]));
+        a.set_rows(vec![row("api", "exited", &[])]);
+        press(&mut a, "X");
+        assert_eq!(a.dialog, None);
     }
 
     #[test]

@@ -35,6 +35,7 @@ lower one follows the proxy log of the selected instance.
 | `Tab`, `Up`/`Down` or `k`/`j` | switch between the panes, select |
 | `Enter`, `Y`, `b` | attach, attach with `--yolo`, open a shell. In the log, `Enter` shows the details of the selected request instead |
 | `s`, `x`, `r` | start, stop, recreate |
+| `X` | stop all instances |
 | `R` | recreate all instances that need it, see `RECREATE` |
 | `c` | check the workspace |
 | `n`, `D` | create an instance; remove it (asks for its name) |
