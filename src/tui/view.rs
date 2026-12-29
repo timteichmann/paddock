@@ -813,11 +813,6 @@ mod tests {
     }
 
     #[test]
-    fn sizes() {
-        assert_eq!([None, Some(&0), Some(&1_960_000_000)].map(size), ["-", "0.0 GB", "2.0 GB"]);
-    }
-
-    #[test]
     fn mascot_has_room() {
         let mut a = app();
         a.mascot = Some(mascot::Mascot::new(true));

@@ -25,23 +25,11 @@ paddock: error: unknown option '-x'
 $ paddock start -x
 paddock: error: invalid instance name '-x' (must match ^[a-z0-9][a-z0-9-]{0,30}$)
 -> 1
-$ paddock create claude a/b ROOT/b
-paddock: error: invalid instance name 'a/b' (must match ^[a-z0-9][a-z0-9-]{0,30}$)
--> 1
-$ paddock start a/b
-paddock: error: invalid instance name 'a/b' (must match ^[a-z0-9][a-z0-9-]{0,30}$)
--> 1
 $ paddock create claude .. ROOT/b
 paddock: error: invalid instance name '..' (must match ^[a-z0-9][a-z0-9-]{0,30}$)
 -> 1
 $ paddock start ..
 paddock: error: invalid instance name '..' (must match ^[a-z0-9][a-z0-9-]{0,30}$)
--> 1
-$ paddock create claude aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ROOT/b
-paddock: error: invalid instance name 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' (must match ^[a-z0-9][a-z0-9-]{0,30}$)
--> 1
-$ paddock start aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-paddock: error: invalid instance name 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' (must match ^[a-z0-9][a-z0-9-]{0,30}$)
 -> 1
 $ paddock create claude b ROOT/b --domains 1.2.3.4
 paddock: error: invalid domain '1.2.3.4' (use example.com or .example.com; no IPs, URLs, ports or wildcards)
@@ -49,53 +37,11 @@ paddock: error: invalid domain '1.2.3.4' (use example.com or .example.com; no IP
 $ paddock domains a add 1.2.3.4
 paddock: error: invalid domain '1.2.3.4' (use example.com or .example.com; no IPs, URLs, ports or wildcards)
 -> 1
-$ paddock create claude b ROOT/b --domains https://x.y
-paddock: error: invalid domain 'https://x.y' (use example.com or .example.com; no IPs, URLs, ports or wildcards)
--> 1
-$ paddock domains a add https://x.y
-paddock: error: invalid domain 'https://x.y' (use example.com or .example.com; no IPs, URLs, ports or wildcards)
--> 1
-$ paddock create claude b ROOT/b --domains x.y:443
-paddock: error: invalid domain 'x.y:443' (use example.com or .example.com; no IPs, URLs, ports or wildcards)
--> 1
-$ paddock domains a add x.y:443
-paddock: error: invalid domain 'x.y:443' (use example.com or .example.com; no IPs, URLs, ports or wildcards)
--> 1
 $ paddock create claude b ROOT/b --domains \*.x.y
 paddock: error: invalid domain '*.x.y' (use example.com or .example.com; no IPs, URLs, ports or wildcards)
 -> 1
 $ paddock domains a add \*.x.y
 paddock: error: invalid domain '*.x.y' (use example.com or .example.com; no IPs, URLs, ports or wildcards)
--> 1
-$ paddock create claude b ROOT/b --domains com
-paddock: error: invalid domain 'com' (use example.com or .example.com; no IPs, URLs, ports or wildcards)
--> 1
-$ paddock domains a add com
-paddock: error: invalid domain 'com' (use example.com or .example.com; no IPs, URLs, ports or wildcards)
--> 1
-$ paddock create claude b ROOT/b --domains .com
-paddock: error: invalid domain '.com' (use example.com or .example.com; no IPs, URLs, ports or wildcards)
--> 1
-$ paddock domains a add .com
-paddock: error: invalid domain '.com' (use example.com or .example.com; no IPs, URLs, ports or wildcards)
--> 1
-$ paddock create claude b ROOT/b --domains a..b
-paddock: error: invalid domain 'a..b' (use example.com or .example.com; no IPs, URLs, ports or wildcards)
--> 1
-$ paddock domains a add a..b
-paddock: error: invalid domain 'a..b' (use example.com or .example.com; no IPs, URLs, ports or wildcards)
--> 1
-$ paddock create claude b ROOT/b --domains -a.b
-paddock: error: invalid domain '-a.b' (use example.com or .example.com; no IPs, URLs, ports or wildcards)
--> 1
-$ paddock domains a add -a.b
-paddock: error: invalid domain '-a.b' (use example.com or .example.com; no IPs, URLs, ports or wildcards)
--> 1
-$ paddock create claude b ROOT/b --domains aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com
-paddock: error: invalid domain 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com' (use example.com or .example.com; no IPs, URLs, ports or wildcards)
--> 1
-$ paddock domains a add aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com
-paddock: error: invalid domain 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com' (use example.com or .example.com; no IPs, URLs, ports or wildcards)
 -> 1
 $ paddock create claude b ROOT/b --packages=-rf
 paddock: error: invalid package name '-rf' (an Arch repository package, e.g. godot)
@@ -103,23 +49,11 @@ paddock: error: invalid package name '-rf' (an Arch repository package, e.g. god
 $ paddock packages a add -rf
 paddock: error: invalid package name '-rf' (an Arch repository package, e.g. godot)
 -> 1
-$ paddock create claude b ROOT/b --packages=.a
-paddock: error: invalid package name '.a' (an Arch repository package, e.g. godot)
--> 1
-$ paddock packages a add .a
-paddock: error: invalid package name '.a' (an Arch repository package, e.g. godot)
--> 1
 $ paddock create claude b ROOT/b --packages=a\;b
 paddock: error: invalid package name 'a;b' (an Arch repository package, e.g. godot)
 -> 1
 $ paddock packages a add a\;b
 paddock: error: invalid package name 'a;b' (an Arch repository package, e.g. godot)
--> 1
-$ paddock create claude b ROOT/b --packages=a/b
-paddock: error: invalid package name 'a/b' (an Arch repository package, e.g. godot)
--> 1
-$ paddock packages a add a/b
-paddock: error: invalid package name 'a/b' (an Arch repository package, e.g. godot)
 -> 1
 $ paddock create claude b ROOT/b --settings nosuch
 paddock: error: tool 'claude' has no setting 'nosuch' (available: claude-ai-connectors remote-control)

@@ -80,15 +80,16 @@ s_basic() {
   p rm a; p rm a --force; p rm a --force; p list
 }
 
+# Which names are valid is in the tests of src/validate.rs.
 s_names() {
   ready; p create claude a "$R/ws/a"
   p create claude; p create nosuch b "$R/b"; p create ../x b "$R/b"; p create base b "$R/b"
   local n
-  for n in Bad_Name -x a/b .. "$(printf 'a%.0s' {1..32})"; do p create claude "$n" "$R/b"; p start "$n"; done
-  for n in 1.2.3.4 https://x.y x.y:443 '*.x.y' com .com a..b -a.b "$(printf 'a%.0s' {1..64}).com"; do
+  for n in Bad_Name -x ..; do p create claude "$n" "$R/b"; p start "$n"; done
+  for n in 1.2.3.4 '*.x.y'; do
     p create claude b "$R/b" --domains "$n"; p domains a add "$n"
   done
-  for n in -rf .a 'a;b' a/b; do p create claude b "$R/b" --packages="$n"; p packages a add "$n"; done
+  for n in -rf 'a;b'; do p create claude b "$R/b" --packages="$n"; p packages a add "$n"; done
   p create claude b "$R/b" --settings nosuch; p create claude b "$R/b" --settings Bad
 }
 
