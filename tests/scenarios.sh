@@ -301,6 +301,28 @@ s_git_hidden() {
   chmod 0311 "$g/modules" "$g/worktrees"; p check a; chmod 0755 "$g/modules" "$g/worktrees"
 }
 
+# What was accepted in the TUI is asked again when it is about something else now.
+s_git_state() {
+  ready; local w=$R/ws/a g=$R/ws/a/.git old=""; repo "$w"; p create claude a "$w"
+  state() { # what was done before
+    local new; new=$("$PADDOCK" check a --state 2>&1 | sed -n '$s/^paddock: state //p')
+    [[ $new == "$old" ]] && echo "$1: same" || echo "$1: ${new:+another }${new:-none}" | sed -E 's/[0-9a-f]{64}/state/'
+    old=$new
+  }
+  state clean; p check a --state
+  mkdir -p "$w/s/.git/hooks" "$w/t"; state nested; state nothing; echo x >"$w/file"; state file
+  echo '[core]' >"$w/s/.git/config"; state config; echo x >"$w/s/.git/hooks/h"; state hook
+  echo y >"$w/s/.git/hooks/h"; state 'hook changed'; echo /x >"$w/s/.git/commondir"; state commondir
+  printf '[core]\nhooksPath=h\n[include]\npath=../i\n' >"$w/s/.git/config"; state 'config with paths'
+  mkdir "$w/s/h"; echo >"$w/s/h/x"; state 'its hook'; echo x >"$w/s/i"; state 'its include'
+  # A submodule, whose .git is a file.
+  mkdir -p "$g/modules/t"/{objects,refs}; echo x >"$g/modules/t/HEAD"; state module
+  echo 'gitdir: ../.git/modules/t' >"$w/t/.git"; state checkout; echo x >"$g/modules/t/config"; state 'its config'
+  mkdir "$w"/{1,2,3,4,5}; mkdir "$w"/{1,2,3,4,5}/.git; state more; mkdir -p "$w/6/.git"; state 'one not shown'
+  mkdir "$g/rebase-merge"; echo pick >"$g/rebase-merge/git-rebase-todo"; state rebase
+  echo x 1 >"$g/rebase-merge/git-rebase-todo"; state exec; echo x 2 >"$g/rebase-merge/git-rebase-todo"; state 'another exec'
+}
+
 # Paths in .git/config: those the agent can write to are reported.
 s_git_paths() {
   ready; local w=$R/ws/a l; repo "$w"; p create claude a "$w"

@@ -306,16 +306,24 @@ fn cmd_recreate(ctx: &Ctx, args: &[&str]) -> Res<()> {
 }
 
 /// The warnings of start/stop, on demand: run it before git or the tool on
-/// the host while the agent may have changed the workspace.
+/// the host while the agent may have changed the workspace. With --state, for the TUI's
+/// host shell, a last line tells whether anything the warnings are about has changed.
 fn cmd_check(ctx: &Ctx, args: &[&str]) -> Res<i32> {
+    let (args, with_state) = match args {
+        [rest @ .., "--state"] => (rest, true),
+        _ => (args, false),
+    };
     let inst = ctx.existing_instance(one(args, "usage: paddock check <name>")?)?;
     let ws = inst.verify_workspace()?;
+    // Before the warnings: what changes meanwhile then shows as a change the next time.
+    let state = if with_state { Some(inst.workspace_state(&ws)?) } else { None };
     let mut clean = true;
     inst.workspace_warnings(&ws, &mut |w| {
         clean = false;
         warn_str(&w);
     })?;
     if !clean {
+        state.iter().for_each(|s| info!("state {s}"));
         return Ok(1);
     }
     info!("no problems found in {}", ws.display());

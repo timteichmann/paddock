@@ -47,12 +47,12 @@ tmux kill-session
 
 /// Runs the user's shell, not as a login shell. Checks the workspace before, as
 /// a prompt may already run git there, and asks if there are warnings; again if
-/// others came until the answer. Keeps a checksum of those that were accepted: tmux
+/// others came, or what they are about changed, until the answer. Keeps a checksum of those that were accepted: tmux
 /// 3.4 prints a $ in the value of an option as \$.
 const HOST_PANE: &str = r##"
 accepted=
-until found=$("$1" check "$2" 2>&1) || [ "$found" = "$accepted" ]; do
-  printf "%s\n\nOpen a shell of the host in this workspace anyway? [y/N] " "$found"
+until found=$("$1" check "$2" --state 2>&1) || [ "$found" = "$accepted" ]; do
+  printf "%s\n\nOpen a shell of the host in this workspace anyway? [y/N] " "${found%?paddock: state *}"
   read -r reply
   case $reply in [yY]|[yY][eE][sS]) ;; *) exit 0 ;; esac
   accepted=$found
@@ -69,7 +69,7 @@ exec "$shell"
 const RECHECK: &str = r##"
 # The pane still checks or asks itself.
 [ "$(tmux show-options -pqv -t "$3" @paddock_open)" = 1 ] || exit 0
-if found=$("$1" check "$2" 2>&1); then
+if found=$("$1" check "$2" --state 2>&1); then
   tmux set -p -t "$3" -u @paddock_accepted
   exit 0
 fi
@@ -85,8 +85,8 @@ back() {
   exit 0
 }
 trap back INT HUP TERM
-found=$("$1" check "$2" 2>&1) && exit 0
-printf "%s\n\nThis is new since the shell of the host was opened. Go to it anyway? [y/N] " "$found"
+found=$("$1" check "$2" --state 2>&1) && exit 0
+printf "%s\n\nThis is new since the shell of the host was opened. Go to it anyway? [y/N] " "${found%?paddock: state *}"
 read -r reply
 case $reply in [yY]|[yY][eE][sS]) ;; *) back ;; esac
 tmux set -p -t "$(tmux show-options -wv @paddock_in)" @paddock_accepted "$(printf %s "$found" | sha256sum)"

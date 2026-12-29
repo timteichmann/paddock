@@ -30,7 +30,7 @@ use crate::ui::{Context, Res};
 /// Content of the .git/commondir that paddock creates: the git dir itself.
 const OWN_COMMONDIR: &[u8] = b".\n";
 /// Largest config, todo or commondir file that is read.
-const MAX_SMALL: u64 = 16 << 20;
+pub const MAX_SMALL: u64 = 16 << 20;
 /// Largest packed-refs or alternates file that is read.
 const MAX_LARGE: u64 = 512 << 20;
 
@@ -60,6 +60,11 @@ fn trim(mut s: &[u8], blank: impl Fn(&u8) -> bool) -> &[u8] {
     s
 }
 
+/// Like git, for a path in a file.
+pub fn trim_newlines(b: &[u8]) -> &[u8] {
+    trim(b, |c| matches!(c, b'\n' | b'\r'))
+}
+
 fn read_config(f: &Path) -> Vec<u8> {
     match read_untrusted(f, MAX_SMALL) {
         Untrusted::Data(b) => b,
@@ -84,7 +89,7 @@ fn git_worktree_config(git: &Path) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PathKey {
+pub enum PathKey {
     HooksPath,
     IncludePath,
 }
@@ -143,6 +148,31 @@ fn config_paths(config: &[u8]) -> Vec<(PathKey, Vec<u8>)> {
     found
 }
 
+/// Each path that the config of git dir `g` names, used in directory `worktree`, with the
+/// file it is in.
+pub fn config_targets(home: &Path, g: &Path, worktree: &Path) -> Vec<(PathBuf, PathKey, PathBuf)> {
+    let mut files = vec![g.join("config")];
+    if git_worktree_config(g) {
+        files.push(g.join("config.worktree"));
+    }
+    let mut found = Vec::new();
+    for f in files {
+        for (key, val) in config_paths(&read_config(&f)) {
+            let val = PathBuf::from(OsString::from_vec(val));
+            let path = if let Ok(rest) = val.strip_prefix("~") {
+                home.join(rest)
+            } else if key == PathKey::HooksPath {
+                // Relative to the worktree; include.path to the file.
+                worktree.join(val)
+            } else {
+                g.join(val)
+            };
+            found.push((f.clone(), key, path));
+        }
+    }
+    found
+}
+
 /// A config value without quotes, escapes and trailing comment.
 fn config_value(raw: &[u8]) -> Vec<u8> {
     let raw = trim(raw, |b| matches!(b, b' ' | b'\t' | b'\r'));
@@ -166,7 +196,7 @@ fn config_value(raw: &[u8]) -> Vec<u8> {
 }
 
 /// True if a rebase todo list has an exec line.
-fn has_exec(todo: &[u8]) -> bool {
+pub fn has_exec(todo: &[u8]) -> bool {
     todo.split(|&b| b == b'\n').any(|l| {
         let word = l.trim_ascii_start().split(is_space).next().unwrap_or_default();
         word == b"x" || word == b"exec"
@@ -212,13 +242,15 @@ fn has_own_commondir(git: &Path) -> bool {
 
 /// What the agent can hide from or show to git on the host, relative to a workspace.
 #[derive(Default)]
-struct Found {
+pub struct Found {
     /// Repositories: .git entries (directories or files) and directories git takes
     /// for a repository without one. "" is the workspace itself, without its .git.
-    nested: Vec<PathBuf>,
+    pub nested: Vec<PathBuf>,
     /// Directories that can be entered but not listed: what is in them stays
     /// hidden from this search, but git finds it by its name.
-    unlisted: Vec<PathBuf>,
+    pub unlisted: Vec<PathBuf>,
+    /// Linked worktrees and submodules, in .git.
+    pub own: Vec<PathBuf>,
 }
 
 /// True if git may take `d`, which has a HEAD, for a repository: with objects and
@@ -230,7 +262,7 @@ fn is_repo(d: &Path) -> bool {
 }
 
 /// Searches workspace `ws`, also its .git, but not what lies inside of others.
-fn search(ws: &Path) -> Found {
+pub fn search(ws: &Path) -> Found {
     let mut found = Found::default();
     search_dir(ws, Path::new(""), &mut found);
     let git = Path::new(".git");
@@ -279,7 +311,9 @@ fn search_dir(ws: &Path, top: &Path, found: &mut Found) {
             b'g' if p != Path::new(".git") => found.nested.push(p),
             b'h' => {
                 let d = p.parent().unwrap_or(Path::new(""));
-                if d != Path::new(".git") && !is_own(d) && is_repo(&ws.join(d)) {
+                if is_own(d) {
+                    found.own.push(d.into());
+                } else if d != Path::new(".git") && is_repo(&ws.join(d)) {
                     found.nested.push(d.into());
                 }
             }
@@ -406,42 +440,27 @@ impl Ctx {
     fn git_path_warnings(&self, ws: &Path, warn: &mut dyn FnMut(String)) {
         let g = ws.join(".git");
         let (hooks, info) = (g.join("hooks"), g.join("info"));
-        let mut files = vec![g.join("config")];
-        if git_worktree_config(&g) {
-            files.push(g.join("config.worktree"));
-        }
-        for f in files {
-            for (key, val) in config_paths(&read_config(&f)) {
-                let val = PathBuf::from(OsString::from_vec(val));
-                let path = if let Ok(rest) = val.strip_prefix("~") {
-                    self.home.join(rest)
-                } else if key == PathKey::HooksPath {
-                    // Relative to the worktree; include.path to the file.
-                    ws.join(val)
-                } else {
-                    g.join(val)
+        for (f, key, path) in config_targets(&self.home, &g, ws) {
+            // As written and with symlinks resolved: the agent can replace
+            // a symlink in the workspace, and a path elsewhere can lead
+            // back into it.
+            let (Ok(named), Ok(real)) = (normalize(&path), resolve(&path)) else {
+                continue;
+            };
+            let writable = |p: &&PathBuf| {
+                let protected = **p == hooks || is_below(p, &hooks) || is_below(p, &info);
+                !protected && (**p == *ws || is_below(p, ws))
+            };
+            if let Some(p) = [&named, &real].into_iter().find(writable) {
+                let (key, what) = match key {
+                    PathKey::HooksPath => ("core.hooksPath", "the hooks in it"),
+                    PathKey::IncludePath => ("include.path", "commands configured there"),
                 };
-                // As written and with symlinks resolved: the agent can replace
-                // a symlink in the workspace, and a path elsewhere can lead
-                // back into it.
-                let (Ok(named), Ok(real)) = (normalize(&path), resolve(&path)) else {
-                    continue;
-                };
-                let writable = |p: &&PathBuf| {
-                    let protected = **p == hooks || is_below(p, &hooks) || is_below(p, &info);
-                    !protected && (**p == *ws || is_below(p, ws))
-                };
-                if let Some(p) = [&named, &real].into_iter().find(writable) {
-                    let (key, what) = match key {
-                        PathKey::HooksPath => ("core.hooksPath", "the hooks in it"),
-                        PathKey::IncludePath => ("include.path", "commands configured there"),
-                    };
-                    warn(format!(
-                        "{key} in {} names {}, which the agent can write; git on the host runs {what}. Check it before using git there",
-                        f.display(),
-                        quote_path(p)
-                    ));
-                }
+                warn(format!(
+                    "{key} in {} names {}, which the agent can write; git on the host runs {what}. Check it before using git there",
+                    f.display(),
+                    quote_path(p)
+                ));
             }
         }
     }

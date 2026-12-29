@@ -591,6 +591,14 @@ def split(tmp):
     enter_host()
     t.keys("echo known-$((40+2))\n")
     check("... from then on without the question", t.prints("known-42"))
+    enter_agent()
+    (nested / ".git/config").write_text("[core]\n\tfsmonitor = x\n")
+    t.keys(F6)
+    check("... unless the repository has another config", t.prints("Go to it anyway?"), t.out)
+    answer("y\n")
+    t.keys("echo config-$((40+2))\n")
+    t.prints("config-42")
+    check("... and its checksum is not shown", b"state " not in t.out, t.out)
     # The same once more, after a check without warnings.
     for old, new in (nested, r / "nested"), (r / "ws/.git", r / "git"):
         old.rename(new)
