@@ -7,7 +7,7 @@
 //! + one Squid proxy container (internal + external network) that enforces a
 //!   per-instance domain allowlist. The agent can see exactly one host directory.
 //!
-//! See README.md for the design; `paddock help` for usage.
+//! See docs/security.md for the design; `paddock help` for usage.
 
 #[macro_use]
 pub mod ui;

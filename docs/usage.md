@@ -1,0 +1,131 @@
+# Usage
+
+## Commands
+
+| Command | Description |
+| --- | --- |
+| `create <tool> <name> <path> [--domains d1,d2] [--packages p1,p2] [--settings s1,s2]` | create (not started). The tool is fixed for the instance. Refuses some paths, see [Workspace paths](security.md#workspace-paths) |
+| `start <name>` / `stop <name>` | idempotent; proxy first, then agent. An instance started with `start` keeps running until `stop` |
+| `stop --all` | stops every running instance; continues past failures and exits 1 if any |
+| `check <name>` | the git and tool-settings warnings of `start`/`stop`, on demand: run it before git or the tool on the host while the agent works. Exits 1 if it warns, see [Git](security.md#git) |
+| `attach <name> [--yolo] [-- tool args]` | runs the tool's command; starts the instance if needed, see [Sessions](#sessions). `--yolo` adds the tool's `yolo_args` (for Claude Code `--dangerously-skip-permissions`) and prints a warning |
+| `shell <name>` | bash in the agent as the unprivileged user |
+| `rm <name> [--force]` | removes containers, networks, home volume and config. Never touches the workspace |
+| `recreate <name>` | recreates containers, e.g. after `build` of a new version. Keeps the home volume (login) |
+| `recreate --all` | recreates every instance; continues past failures and exits 1 if any. Like `recreate <name>`, it ends running sessions and leaves the instances stopped |
+| `list` | name, state, tool, number of extra domains and packages, workspace |
+| `domains <name> list\|add\|rm\|edit` | live reload via `squid -k reconfigure`, no restarts |
+| `packages <name> list\|add\|rm\|edit` | extra pacman packages for this instance, see [Packages](configuration.md#packages). Takes effect on `recreate` |
+| `settings <name> list\|on\|off` | tool settings for this instance, e.g. `remote-control`, see [Tool settings](configuration.md#tool-settings). Takes effect on `recreate` |
+| `tui` | instances and the live proxy log on one screen, see [TUI](#tui). Also without a command, on a terminal |
+| `logs <name> [-f] [-n N] [--raw]` | `TIME ALLOWED/DENIED METHOD host:port (squid-code status)` |
+| `build <tool> [--version X] [--refresh]` | builds proxy, base and tool image. Without `--version`, the latest version of the tool's npm package is resolved and pinned. `--refresh` rebuilds without the layer cache, to pick up current Arch packages |
+| `prune` | removes tool images of versions other than the current one and untagged images left by rebuilds. Images a container still uses are kept: run `recreate --all` first to switch the instances |
+| `tools` | available tools, their built version and where their definition comes from |
+| `purge [--force] [--keep-images]` | removes everything paddock created for your user: all instances (containers, networks, home volumes incl. logins, also ones whose config is gone), the `localhost/paddock-*` images and the config dir (`--keep-images` keeps the proxy, base and tool images; instance images go with their instance). Lists it all and asks first. Never touches workspaces. Run it before uninstalling |
+| `doctor` | checks the host (Podman version, rootless, netavark, subuid/subgid, cgroup delegation, SELinux relabel) and prints distro-specific fixes. Exits non-zero if something required is missing |
+
+## TUI
+
+`paddock` on a terminal, or `paddock tui`. The upper pane lists the instances, the
+lower one follows the proxy log of the selected instance.
+
+| Key | Action |
+| --- | --- |
+| `Tab`, `Up`/`Down` or `k`/`j` | switch between the panes, select |
+| `Enter`, `Y`, `b` | attach, attach with `--yolo`, open a shell |
+| `s`, `x`, `r` | start, stop, recreate |
+| `c` | check the workspace |
+| `n`, `D` | create an instance; remove it (asks for its name) |
+| `a` | allow the host of the selected denied request, or of the last denied one |
+| `l`, `p`, `t` | show the allowlist, packages or tool settings; `Esc` returns to the log |
+| `a`, `-`, `Space` | in these lists: add, remove, turn a setting on or off |
+| `d`, `m`, `?`, `q` | denied requests only, all messages, help, quit |
+
+- Every action asks first: `y` or `n`, or select the answer and press `Enter`. `Ctrl-C`
+  quits at once. Instances keep running.
+- The agent chooses which hosts show up in the log, so check the name before you allow
+  one.
+- The mouse selects, answers and scrolls. Most terminals mark text while `Shift` is
+  held. `mouse=no` in `~/.config/paddock/config` turns it off.
+- `SIZE` is the image, what the containers wrote and the home volume, counted once a
+  minute. Instances of the same tool version share their image.
+- `RECREATE` names what changed since the containers were created: packages, settings
+  or the version of the tool. It does not notice an image rebuilt with `--refresh`.
+
+The TUI runs the commands above. Images are built with `paddock build` only. In scripts
+and pipes, `paddock` without a command prints the help.
+
+## Sessions
+
+An instance that `attach` or `shell` started stops again when its last
+`attach`/`shell` session ends, so no containers are left running (a running
+rootless container can delay the host's shutdown). Closing the terminal ends
+the session too: the tool gets a hangup, as in a local terminal. Sessions of
+the same instance can run side by side; only the last one stops it. An
+instance started with `paddock start` keeps running until `paddock stop`. Set
+`stop_on_exit=no` in `~/.config/paddock/config` to keep instances running
+after their sessions.
+
+`attach` and `shell` pass your terminal's `TERM` and `COLORTERM` into the
+instance, so Claude Code shows full colors. If the agent image has no terminfo
+for your `TERM`, `xterm-256color` is used instead. Over SSH, `COLORTERM` is
+usually not forwarded; set `COLORTERM=truecolor` on the host if your terminal
+supports it.
+
+## Installation
+
+paddock is one program, written in Rust, plus its data directory `share/`
+(defaults and tool definitions). From a checkout:
+
+```bash
+./install.sh                       # as a user: ~/.local/bin/paddock + ~/.local/share/paddock
+cargo build --release && sudo ./install.sh   # system-wide: /usr/local
+./install.sh --prefix /opt/paddock # any prefix: <prefix>/bin, <prefix>/share/paddock
+```
+
+As a user, `install.sh` runs `cargo build --release`, which downloads the
+dependencies pinned in `Cargo.lock`, and copies files. As root it does not build,
+only install what you built. `PADDOCK_BIN=FILE` installs that program instead.
+It never installs packages or touches your config. As a user it runs `paddock doctor` at the end. Running it again
+updates the installation, and `./install.sh --uninstall [--prefix DIR]`
+removes it. Your config, instances and Podman images are kept. To remove those
+as well, run `./install.sh --uninstall --purge`, which runs `paddock purge` first.
+For distro packages,
+`DESTDIR=$pkgdir ./install.sh --prefix /usr` stages the files.
+
+It also installs bash completion (commands, options, instance and tool names,
+and allowlisted domains for `domains <name> rm`) to
+`<prefix>/share/bash-completion/completions/paddock`, which the
+`bash-completion` package loads automatically. Without an install, run
+`source completions/paddock.bash`.
+
+`cargo build --release --no-default-features` builds paddock without the TUI and most of
+its dependencies.
+
+### Arch Linux
+
+`packaging/arch/PKGBUILD` packages the checkout it sits in. It needs
+no release tag, builds with cargo, and pulls in Podman, netavark and curl:
+
+```bash
+git clone https://github.com/timteichmann/paddock && cd paddock/packaging/arch
+makepkg -si
+```
+
+To upgrade, run `git pull` and `makepkg -si` again. The version is that of
+`Cargo.toml` plus the commit, e.g. `0.1.0.r3.gbaed21f`, so each pulled commit is an
+upgrade for pacman. Uncommitted changes in the checkout are packaged too.
+
+`sudo pacman -R paddock` removes the package. pacman never touches home
+directories, so your instances, images and `~/.config/paddock` stay. To remove them,
+run `paddock purge` as your user first. pacman reminds you on install, and
+after removal it prints the manual clean-up commands.
+
+### Data directory
+
+paddock looks for the data directory in `$PADDOCK_DATA_DIR`, then `share/` next
+to the (symlink-resolved) program, then `<prefix>/share/paddock` for a program in
+`<prefix>/bin`, then `share/` of the checkout for `target/release/paddock`, then `~/.local/share/paddock`, `/usr/local/share/paddock` and
+`/usr/share/paddock`. Running `target/release/paddock` from a checkout uses the
+checkout's `share/`.

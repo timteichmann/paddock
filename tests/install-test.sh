@@ -90,7 +90,7 @@ section "user install (~/.local)"
 out=$(as_user "cd /tmp && $SRC/install.sh" 2>&1)
 check "install.sh as user" test -x "/home/$U/.local/bin/paddock"
 check "data dir installed" test -f "/home/$U/.local/share/paddock/tools/claude/tool.conf"
-check "doc installed" test -f "/home/$U/.local/share/doc/paddock/README.md"
+check "doc installed" test -f "/home/$U/.local/share/doc/paddock/README.md" -a -f "/home/$U/.local/share/doc/paddock/docs/security.md"
 check "bash completion installed" test -f "/home/$U/.local/share/bash-completion/completions/paddock"
 check "files owned by the user" test "$(stat -c %U "/home/$U/.local/share/paddock/config")" = "$U"
 check "install.sh runs paddock doctor" out_has "$out" 'checking the host'
