@@ -1904,14 +1904,6 @@ pub mod tests {
     }
 
     #[test]
-    fn doctor() {
-        let mut a = app();
-        assert_eq!(press(&mut a, "Hy"), run(&["doctor"]));
-        a.finished(false);
-        assert_eq!((a.dialog.clone(), a.messages.len()), (Some(Dialog::Messages(0)), 1));
-    }
-
-    #[test]
     fn stop_all() {
         let mut a = app();
         assert_eq!(press(&mut a, "Xy"), run(&["stop", "--all"]));

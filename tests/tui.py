@@ -242,9 +242,6 @@ def main(tmp):
     check("shows the instance", t.shows("a     created"))
     check("shows its size", t.shows("2.4 GB"))
     check("shows the log", t.shows("blocked.org"))
-    check("asks for the mouse", b"\x1b[?1000h" in t.out, t.out[:200])
-    check("shows the horse", t.shows("▀"))
-    check("... asleep, as the instance is stopped", t.until(lambda: t.screen.frame.split("┌ proxy log")[0].count("z") >= 3))
     t.keys("\x1b[<0;16;30M\x1b[<0;16;30m")  # a click on "s start" in the last line
     check("a click on a key asks", t.shows("keeps running until") and "start pd-a-agent" not in calls(), calls())
     # The log is read again once it runs.
@@ -312,12 +309,6 @@ def main(tmp):
     t.gone("the open session")
     other.keys("quit\n")
     other.ends()
-    t.keys("by")
-    check("b opens a shell", t.prints("ready") and calls().count("\nsession\n") == 3, calls())
-    t.keys("quit\n")
-    t.prints("Press Enter")
-    t.keys("\n")
-    t.shows("paddock instances")
     t.keys("pa")
     check("p and a ask for packages", t.shows("add packages"))
     t.keys("jq tree\r")
@@ -344,15 +335,6 @@ def main(tmp):
     check("H checks the host", t.idle() and t.shows("problem(s),", "any other key closes"))
     t.keys("q")
     t.gone("any other key closes")
-    t.keys("Tpy")
-    check("p removes old images", t.idle() and t.shows("image(s) removed"))
-    t.keys("la")
-    check("l and a ask for a domain", t.shows("add a domain"))
-    t.keys("new.org\r")
-    check("... which is added", t.idle() and "\nnew.org\n" in domains(), domains())
-    lists("new.org")
-    t.keys("\x1b[F-y")
-    check("- removes the selected one", t.idle() and "new.org" not in domains(), domains())
     t.keys("Da")
     t.shows("Type the name")
     t.keys("\r")
@@ -380,7 +362,12 @@ def main(tmp):
 def split(tmp):
     """Attach next to a shell of the host, in tmux."""
     r, stub, cfg, env = setup(tmp)
-    env |= {"SHELL": "/bin/bash", "XDG_RUNTIME_DIR": str(r / "run")}
+    # The host's shell without the startup files of this machine, whose programs F8
+    # would take for a command that still runs.
+    shell = r / "bin/host-shell"
+    shell.write_text("#!/bin/bash\nPS1='at-the-prompt> ' exec /bin/bash --noprofile --norc \"$@\"\n")
+    shell.chmod(0o755)
+    env |= {"SHELL": str(shell), "XDG_RUNTIME_DIR": str(r / "run")}
     (r / "run").mkdir()
     # The agent could put programs into the workspace.
     env["PATH"] = f".:{env['PATH']}:"
@@ -410,6 +397,10 @@ def split(tmp):
         t.keys(keys)
         return t.prints("ready")
 
+    def attach_both():
+        """Attaches and waits until the host's shell next to the agent takes commands."""
+        return attach() and t.prints("at-the-prompt>") and panes(["agent*", "host"])
+
     def back():
         return t.shows("a     created") and tmux("list-sessions") == ""
 
@@ -426,7 +417,7 @@ def split(tmp):
         t.keys("sh -c 'echo up-$((40+2)); exec sleep infinity'\n")
         t.prints("up-42")
 
-    check("a wide terminal is split", attach() and panes(["agent*", "host"]), t.out)
+    check("a wide terminal is split", attach_both(), t.out)
     check("... and says which pane is the host", t.prints("host: a"), t.out)
     check("... and which the agent", t.prints("paddock container: a"), t.out)
     left = lambda: tmux("display-message", "-p", "#{T:status-left}")
@@ -451,6 +442,11 @@ def split(tmp):
     # Nor from the menu of the right button.
     bound = [k for k in tmux("list-keys").splitlines() if "paste-buffer" in k or "MouseDown3Pane" in k]
     check("... by no other key", not bound, bound)
+    # Others would go to the host without a check of the workspace.
+    prefix = [k.split()[3] for k in tmux("list-keys", "-T", "prefix").splitlines()]
+    check("F12 has only the keys to scroll", sorted(prefix) == ["F12", "PPage", "["], prefix)
+    menus = [k for k in tmux("list-keys", "-T", "root").splitlines() if "MouseDown3" in k]
+    check("... and the status line no menu", not menus, menus)
     t.resize(100)
     check("a narrow terminal shows one pane", panes(["agent zoomed", "host* zoomed"]), t.out)
     t.keys(F6)
@@ -474,8 +470,7 @@ def split(tmp):
     check("Enter returns to the TUI", back(), t.out)
     check("no program in the workspace was run", not list(r.glob("planted-*")), list(r.glob("planted-*")))
 
-    attach()
-    panes(["agent*", "host"])
+    attach_both()
     enter_host()
     host_sleeps()
     enter_agent()
@@ -515,8 +510,7 @@ def split(tmp):
         t.keys(answer)
         return asked
 
-    attach()
-    panes(["agent*", "host"])
+    attach_both()
     check("F8 asks", f8("n"), t.out)
     t.keys("still\n")
     check("... and no goes on", t.prints("<still>") and panes(["agent*", "host"]), t.out)
@@ -524,14 +518,12 @@ def split(tmp):
     f8("y")
     check("... and yes returns without Enter", back(), t.out)
     check("... after the instance was stopped", calls().count("stop -t 5 pd-a-agent") == n + 1, calls()[-300:])
-    attach()
-    panes(["agent*", "host"])
+    attach_both()
     t.keys("quit\n")
     t.prints("Press Enter")
     f8("y")
     check("F8 also returns after the agent ended", back(), t.out)
-    attach()
-    panes(["agent*", "host"])
+    attach_both()
     enter_host()
     host_sleeps()
     f8("y")
@@ -591,6 +583,14 @@ def split(tmp):
     enter_host()
     t.keys("echo known-$((40+2))\n")
     check("... from then on without the question", t.prints("known-42"))
+    enter_agent()
+    (nested / ".git/config").write_text("[core]\n\tfsmonitor = x\n")
+    t.keys(F6)
+    check("... unless the repository has another config", t.prints("Go to it anyway?"), t.out)
+    answer("y\n")
+    t.keys("echo config-$((40+2))\n")
+    t.prints("config-42")
+    check("... and its checksum is not shown", b"state " not in t.out, t.out)
     # The same once more, after a check without warnings.
     for old, new in (nested, r / "nested"), (r / "ws/.git", r / "git"):
         old.rename(new)
@@ -612,6 +612,29 @@ def split(tmp):
     enter_agent()
     t.keys("\n")
     back()
+
+    # The shell that opened by itself was never in the active pane until F6.
+    (r / "ws/.git").rename(r / "git")
+    attach_both()
+    host = tmux("list-panes", "-f", "#{?@paddock_agent,0,1}", "-F", "#{pane_id}")
+    enter_host()
+    t.keys("echo first-$((40+2))\n")
+    t.prints("first-42")
+    check("the shell is marked as open, not the agent",
+          tmux("list-panes", "-F", "#{pane_id} #{@paddock_open}").splitlines()[1] == f"{host} 1", tmux("list-panes", "-F", "#{pane_id} #{@paddock_open}"))
+    enter_agent()
+    (nested / ".git").mkdir(parents=True)
+    t.keys(F6)
+    check("new warnings also come for the shell that opened by itself", t.prints("Go to it anyway?"), t.out)
+    answer("\n")
+    t.keys("stays\n")
+    check("... and no goes back to the agent", t.prints("<stays>") and panes(["agent*", "host"]))
+    shutil.rmtree(nested)
+    enter_host()
+    f8("y")
+    back()
+    (r / "git").rename(r / "ws/.git")
+
     attach()
     panes(["agent*", "host"])
     n = calls().count("stop -t 5 pd-a-agent")

@@ -26,11 +26,12 @@ trap : INT
 name=$1; shift
 "$@"
 code=$?
-# For F8. Twice, as F8 may have ended the first instead of paddock.
-tmux set -p @paddock_state ended || tmux set -p @paddock_state ended
+# For F8. Twice, as F8 may have ended the first instead of paddock. With -t, as tmux
+# would take the active pane, not this one.
+tmux set -p -t "$TMUX_PANE" @paddock_state ended || tmux set -p -t "$TMUX_PANE" @paddock_state ended
 [ "$code" = 0 ] && how= || how=" with exit status $code"
 if [ "$(tmux show-options -wqv @paddock_return)" != 1 ] || ! "$1" check "$name" >/dev/null 2>&1; then
-  tmux set -p @paddock_state asks
+  tmux set -p -t "$TMUX_PANE" @paddock_state asks
   printf "\nSession of '%s' ended%s. Press Enter to return to paddock.\n" "$name" "$how"
   [ "$(tmux list-panes -s | wc -l)" = 1 ] ||
     printf 'If a command still runs in the host shell, that stays open until you exit it.\n'
@@ -46,18 +47,19 @@ tmux kill-session
 
 /// Runs the user's shell, not as a login shell. Checks the workspace before, as
 /// a prompt may already run git there, and asks if there are warnings; again if
-/// others came until the answer. Keeps a checksum of those that were accepted: tmux
+/// others came, or what they are about changed, until the answer. Keeps a checksum of those that were accepted: tmux
 /// 3.4 prints a $ in the value of an option as \$.
 const HOST_PANE: &str = r##"
 accepted=
-until found=$("$1" check "$2" 2>&1) || [ "$found" = "$accepted" ]; do
-  printf "%s\n\nOpen a shell of the host in this workspace anyway? [y/N] " "$found"
+until found=$("$1" check "$2" --state 2>&1) || [ "$found" = "$accepted" ]; do
+  printf "%s\n\nOpen a shell of the host in this workspace anyway? [y/N] " "${found%?paddock: state *}"
   read -r reply
   case $reply in [yY]|[yY][eE][sS]) ;; *) exit 0 ;; esac
   accepted=$found
 done
-# From now on, RECHECK looks for others.
-tmux set -p @paddock_accepted "$(printf %s "$accepted" | sha256sum)" \; set -p @paddock_open 1
+# From now on, RECHECK looks for others. With -t: this pane may not be the active one.
+tmux set -p -t "$TMUX_PANE" @paddock_accepted "$(printf %s "$accepted" | sha256sum)" \; \
+  set -p -t "$TMUX_PANE" @paddock_open 1
 shell=$(tmux display-message -p "#{default-shell}")
 exec "$shell"
 "##;
@@ -67,7 +69,7 @@ exec "$shell"
 const RECHECK: &str = r##"
 # The pane still checks or asks itself.
 [ "$(tmux show-options -pqv -t "$3" @paddock_open)" = 1 ] || exit 0
-if found=$("$1" check "$2" 2>&1); then
+if found=$("$1" check "$2" --state 2>&1); then
   tmux set -p -t "$3" -u @paddock_accepted
   exit 0
 fi
@@ -83,8 +85,8 @@ back() {
   exit 0
 }
 trap back INT HUP TERM
-found=$("$1" check "$2" 2>&1) && exit 0
-printf "%s\n\nThis is new since the shell of the host was opened. Go to it anyway? [y/N] " "$found"
+found=$("$1" check "$2" --state 2>&1) && exit 0
+printf "%s\n\nThis is new since the shell of the host was opened. Go to it anyway? [y/N] " "${found%?paddock: state *}"
 read -r reply
 case $reply in [yY]|[yY][eE][sS]) ;; *) back ;; esac
 tmux set -p -t "$(tmux show-options -wv @paddock_in)" @paddock_accepted "$(printf %s "$found" | sha256sum)"

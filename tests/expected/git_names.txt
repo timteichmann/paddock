@@ -7,7 +7,7 @@ paddock: warning: ROOT/ws/a/.git/worktrees/.hidden/commondir names another direc
 paddock: warning: $'ROOT/ws/a/.git/worktrees/w\E[2K'/commondir names another directory; git in that worktree reads config and hooks from there
 -> 1
 $ paddock check a
-paddock: warning: nested git repositories in ROOT/ws/a (N/.git N/.git N/.git N/.git N/.git ...): their config and hooks are writable by the agent, and git on the host runs them, also from 'git status' in ROOT/ws/a. See 'Git' in the paddock README before using git there
+paddock: warning: nested git repositories in ROOT/ws/a (1/.git 2/.git 3/.git 4/.git 5/.git ...): their config and hooks are writable by the agent, and git on the host runs them, also from 'git status' in ROOT/ws/a. See 'Git' in the paddock README before using git there
 -> 1
 $ paddock check a
 paddock: no problems found in ROOT/ws/a

@@ -8,7 +8,7 @@
 //! filters, ...) and .git/hooks. Host git is therefore never run on the
 //! workspace: its files are parsed here.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -30,7 +30,7 @@ use crate::ui::{Context, Res};
 /// Content of the .git/commondir that paddock creates: the git dir itself.
 const OWN_COMMONDIR: &[u8] = b".\n";
 /// Largest config, todo or commondir file that is read.
-const MAX_SMALL: u64 = 16 << 20;
+pub const MAX_SMALL: u64 = 16 << 20;
 /// Largest packed-refs or alternates file that is read.
 const MAX_LARGE: u64 = 512 << 20;
 
@@ -60,6 +60,11 @@ fn trim(mut s: &[u8], blank: impl Fn(&u8) -> bool) -> &[u8] {
     s
 }
 
+/// Like git, for a path in a file.
+pub fn trim_newlines(b: &[u8]) -> &[u8] {
+    trim(b, |c| matches!(c, b'\n' | b'\r'))
+}
+
 fn read_config(f: &Path) -> Vec<u8> {
     match read_untrusted(f, MAX_SMALL) {
         Untrusted::Data(b) => b,
@@ -84,7 +89,7 @@ fn git_worktree_config(git: &Path) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PathKey {
+pub enum PathKey {
     HooksPath,
     IncludePath,
 }
@@ -143,6 +148,31 @@ fn config_paths(config: &[u8]) -> Vec<(PathKey, Vec<u8>)> {
     found
 }
 
+/// Each path that the config of git dir `g` names, used in directory `worktree`, with the
+/// file it is in.
+pub fn config_targets(home: &Path, g: &Path, worktree: &Path) -> Vec<(PathBuf, PathKey, PathBuf)> {
+    let mut files = vec![g.join("config")];
+    if git_worktree_config(g) {
+        files.push(g.join("config.worktree"));
+    }
+    let mut found = Vec::new();
+    for f in files {
+        for (key, val) in config_paths(&read_config(&f)) {
+            let val = PathBuf::from(OsString::from_vec(val));
+            let path = if let Ok(rest) = val.strip_prefix("~") {
+                home.join(rest)
+            } else if key == PathKey::HooksPath {
+                // Relative to the worktree; include.path to the file.
+                worktree.join(val)
+            } else {
+                g.join(val)
+            };
+            found.push((f.clone(), key, path));
+        }
+    }
+    found
+}
+
 /// A config value without quotes, escapes and trailing comment.
 fn config_value(raw: &[u8]) -> Vec<u8> {
     let raw = trim(raw, |b| matches!(b, b' ' | b'\t' | b'\r'));
@@ -166,7 +196,7 @@ fn config_value(raw: &[u8]) -> Vec<u8> {
 }
 
 /// True if a rebase todo list has an exec line.
-fn has_exec(todo: &[u8]) -> bool {
+pub fn has_exec(todo: &[u8]) -> bool {
     todo.split(|&b| b == b'\n').any(|l| {
         let word = l.trim_ascii_start().split(is_space).next().unwrap_or_default();
         word == b"x" || word == b"exec"
@@ -210,50 +240,102 @@ fn has_own_commondir(git: &Path) -> bool {
         && matches!(read_untrusted(&f, MAX_SMALL), Untrusted::Data(b) if trim(&b, |c| *c == b'\n') == b".")
 }
 
-/// Up to 5 nested repositories below a workspace, relative to it; a 6th entry
-/// "..." if there are more: .git entries (directories or files) and
-/// directories git takes for a repository without one, with HEAD, objects and
-/// refs, or HEAD and commondir. "." is the workspace itself. The top-level
-/// .git is skipped, and so is what lies inside any .git. The agent chooses
-/// the names, hence the quoting.
-fn nested_repos(ws: &Path) -> Vec<String> {
-    let mut found = Vec::new();
-    // find copes with trees too deep for path-based calls.
+/// What the agent can hide from or show to git on the host, relative to a workspace.
+#[derive(Default)]
+pub struct Found {
+    /// Repositories: .git entries (directories or files) and directories git takes
+    /// for a repository without one. "" is the workspace itself, without its .git.
+    pub nested: Vec<PathBuf>,
+    /// Directories that can be entered but not listed: what is in them stays
+    /// hidden from this search, but git finds it by its name.
+    pub unlisted: Vec<PathBuf>,
+    /// Linked worktrees and submodules, in .git.
+    pub own: Vec<PathBuf>,
+}
+
+/// True if git may take `d`, which has a HEAD, for a repository: with objects and
+/// refs, or with commondir. Of any type, as git only asks whether it may enter them,
+/// which is also true for a file that can be executed.
+fn is_repo(d: &Path) -> bool {
+    let has = |name| exists_or_link(&d.join(name));
+    has("objects") && has("refs") || has("commondir")
+}
+
+/// Searches workspace `ws`, also its .git, but not what lies inside of others.
+pub fn search(ws: &Path) -> Found {
+    let mut found = Found::default();
+    search_dir(ws, Path::new(""), &mut found);
+    let git = Path::new(".git");
+    let g = ws.join(git);
+    if g.is_dir() && !is_symlink(&g) {
+        search_dir(ws, git, &mut found);
+    }
+    // find has them in the order of the file system, which can change.
+    for l in [&mut found.nested, &mut found.unlisted, &mut found.own] {
+        l.sort();
+    }
+    found
+}
+
+/// Repositories in .git that belong there: linked worktrees and submodules. Other
+/// checks look at them.
+fn is_own(d: &Path) -> bool {
+    let is_worktree = |p: &Path| p.parent() == Some(Path::new(""));
+    d.strip_prefix(".git/worktrees").is_ok_and(is_worktree) || d.starts_with(".git/modules")
+}
+
+/// Searches `top` in workspace `ws`, but not in any .git below.
+fn search_dir(ws: &Path, top: &Path, found: &mut Found) {
+    let dir = if top.as_os_str().is_empty() { ws.to_owned() } else { ws.join(top) };
+    // find does not start with it.
+    if fs::read_dir(&dir).is_err() {
+        found.unlisted.push(if top.as_os_str().is_empty() { "." } else { ".git" }.into());
+    }
+    // find copes with trees too deep for path-based calls. What it prints begins with
+    // a letter for the kind.
     let child = Command::new("find")
-        .arg(ws)
-        .args(["-mindepth", "1", "(", "-name", ".git", "-prune", "-o", "-name", "HEAD", ")"])
-        .args(["-printf", "%P\\0"])
+        .arg(&dir)
+        .args(["-mindepth", "1"])
+        .args(["-type", "d", "-executable", "!", "-readable", "-printf", "u%P\\0", ","])
+        .args(["-name", ".git", "-printf", "g%P\\0", "-prune", "-o"])
+        .args(["-name", "HEAD", "-printf", "h%P\\0"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn();
     let Ok(mut child) = child else {
-        return found;
+        found.unlisted.push(".".into());
+        return;
     };
     for p in child.stdout.take().into_iter().flat_map(|o| BufReader::new(o).split(0)).flatten() {
-        let mut p = p.as_slice();
-        if p == b".git" {
-            continue;
-        }
-        if p == b"HEAD" || p.ends_with(b"/HEAD") {
-            p = &p[..p.len() - 4];
-            let d = ws.join(Path::new(std::ffi::OsStr::from_bytes(p)));
-            if !(d.join("objects").is_dir() && d.join("refs").is_dir())
-                && !d.join("commondir").exists()
-            {
-                continue;
+        let Some((kind, p)) = p.split_first() else { continue };
+        let p = top.join(OsStr::from_bytes(p));
+        match kind {
+            b'u' => found.unlisted.push(p),
+            b'g' if p != Path::new(".git") => found.nested.push(p),
+            b'h' => {
+                let d = p.parent().unwrap_or(Path::new(""));
+                if is_own(d) {
+                    found.own.push(d.into());
+                } else if d != Path::new(".git") && is_repo(&ws.join(d)) {
+                    found.nested.push(d.into());
+                }
             }
-            p = p.strip_suffix(b"/").unwrap_or(b".");
+            _ => {}
         }
-        if found.len() == 5 {
-            found.push("...".into());
-            break;
-        }
-        found.push(quote(p));
     }
-    let _ = child.kill();
     let _ = child.wait();
-    found
+}
+
+/// Up to 5 paths and "..." if there are more. The agent chooses the names, hence the
+/// quoting.
+fn some(paths: &[PathBuf]) -> String {
+    let shown = |p: &PathBuf| if p.as_os_str().is_empty() { ".".into() } else { quote_path(p) };
+    let mut l: Vec<String> = paths.iter().take(5).map(shown).collect();
+    if paths.len() > 5 {
+        l.push("...".into());
+    }
+    l.join(" ")
 }
 
 impl Ctx {
@@ -362,42 +444,27 @@ impl Ctx {
     fn git_path_warnings(&self, ws: &Path, warn: &mut dyn FnMut(String)) {
         let g = ws.join(".git");
         let (hooks, info) = (g.join("hooks"), g.join("info"));
-        let mut files = vec![g.join("config")];
-        if git_worktree_config(&g) {
-            files.push(g.join("config.worktree"));
-        }
-        for f in files {
-            for (key, val) in config_paths(&read_config(&f)) {
-                let val = PathBuf::from(OsString::from_vec(val));
-                let path = if let Ok(rest) = val.strip_prefix("~") {
-                    self.home.join(rest)
-                } else if key == PathKey::HooksPath {
-                    // Relative to the worktree; include.path to the file.
-                    ws.join(val)
-                } else {
-                    g.join(val)
+        for (f, key, path) in config_targets(&self.home, &g, ws) {
+            // As written and with symlinks resolved: the agent can replace
+            // a symlink in the workspace, and a path elsewhere can lead
+            // back into it.
+            let (Ok(named), Ok(real)) = (normalize(&path), resolve(&path)) else {
+                continue;
+            };
+            let writable = |p: &&PathBuf| {
+                let protected = **p == hooks || is_below(p, &hooks) || is_below(p, &info);
+                !protected && (**p == *ws || is_below(p, ws))
+            };
+            if let Some(p) = [&named, &real].into_iter().find(writable) {
+                let (key, what) = match key {
+                    PathKey::HooksPath => ("core.hooksPath", "the hooks in it"),
+                    PathKey::IncludePath => ("include.path", "commands configured there"),
                 };
-                // As written and with symlinks resolved: the agent can replace
-                // a symlink in the workspace, and a path elsewhere can lead
-                // back into it.
-                let (Ok(named), Ok(real)) = (normalize(&path), resolve(&path)) else {
-                    continue;
-                };
-                let writable = |p: &&PathBuf| {
-                    let protected = **p == hooks || is_below(p, &hooks) || is_below(p, &info);
-                    !protected && (**p == *ws || is_below(p, ws))
-                };
-                if let Some(p) = [&named, &real].into_iter().find(writable) {
-                    let (key, what) = match key {
-                        PathKey::HooksPath => ("core.hooksPath", "the hooks in it"),
-                        PathKey::IncludePath => ("include.path", "commands configured there"),
-                    };
-                    warn(format!(
-                        "{key} in {} names {}, which the agent can write; git on the host runs {what}. Check it before using git there",
-                        f.display(),
-                        quote_path(p)
-                    ));
-                }
+                warn(format!(
+                    "{key} in {} names {}, which the agent can write; git on the host runs {what}. Check it before using git there",
+                    f.display(),
+                    quote_path(p)
+                ));
             }
         }
     }
@@ -430,8 +497,15 @@ impl Instance<'_> {
         // git uses when it runs in them, e.g. from a shell prompt. `git status`
         // or `git add` in the workspace runs git in each submodule the index
         // lists, with that repository's config.
-        let nested = nested_repos(ws).join(" ");
-        if !nested.is_empty() {
+        let found = search(ws);
+        if !found.unlisted.is_empty() {
+            let dirs = some(&found.unlisted);
+            warn(format!(
+                "directories in {shown_ws} that cannot be listed ({dirs}): a git repository in them stays hidden from this check, but git on the host can run what is configured there. Make them readable (chmod u+r) and check again before using git there"
+            ));
+        }
+        if !found.nested.is_empty() {
+            let nested = some(&found.nested);
             warn(format!(
                 "nested git repositories in {shown_ws} ({nested}): their config and hooks are writable by the agent, and git on the host runs them, also from 'git status' in {shown_ws}. See 'Git' in the paddock README before using git there"
             ));
@@ -486,7 +560,7 @@ impl Instance<'_> {
             Untrusted::Bad => true,
             Untrusted::Missing => false,
         };
-        if packed || finds(&g.join("refs/replace"), &["-type", "f"]) {
+        if packed || finds(&g.join("refs/replace"), &["!", "-type", "d"]) {
             warn(format!(
                 "{shown} has replace refs (refs/replace); git log, show and diff on the host can show other content than what is committed and pushed. Use 'git --no-replace-objects' or set core.useReplaceRefs=false, and check them"
             ));
@@ -522,8 +596,21 @@ impl Instance<'_> {
                 "{shown}/commondir is not mounted read-only in '{name}' (created by an older paddock?); run 'paddock recreate {name}', or the agent can make git on the host read config and hooks from another directory"
             ));
         }
+        // The old way to define a remote. git still uses it for names .git/config does not
+        // have, and 'git push' to a directory runs the hooks there.
+        for d in ["remotes", "branches"] {
+            if finds(&g.join(d), &["!", "-type", "d"]) {
+                warn(format!(
+                    "{shown}/{d} defines remotes; fetch and push on the host use the URLs there for remotes that {shown}/config does not have. Check them, or remove {shown}/{d}"
+                ));
+            }
+        }
         // Submodule repositories keep their own config and hooks here.
-        if finds(&g.join("modules"), &["-name", "config", "-type", "f"]) {
+        // One without a config still has hooks. No symlinks are expected there, and find
+        // does not follow them.
+        let names = ["-name", "config", "-o", "-name", "HEAD"];
+        let repo = [&["(", "-type", "l", "-o", "!", "-type", "d", "("], &names[..], &[")", ")"]];
+        if finds(&g.join("modules"), &repo.concat()) {
             warn(format!(
                 "{shown}/modules has submodule repositories; their config and hooks are writable by the agent. Check them before using git on the host"
             ));
@@ -533,14 +620,20 @@ impl Instance<'_> {
         let worktree_config = git_worktree_config(&g);
         for d in &worktrees {
             let q = quote_path(d);
-            let elsewhere = match read_untrusted(&d.join("commondir"), MAX_SMALL) {
-                Untrusted::Missing => false,
-                Untrusted::Bad => true,
-                Untrusted::Data(b) => trim(&b, |c| *c == b'\n') != b"../..",
+            // Without it, git takes the directory itself.
+            let dir = match read_untrusted(&d.join("commondir"), MAX_SMALL) {
+                Untrusted::Missing => Some("is missing"),
+                Untrusted::Data(b) if trim(&b, |c| *c == b'\n') == b"../.." => {
+                    // Through a symlink, that is another directory too.
+                    let real = |p: &Path| fs::canonicalize(p).ok();
+                    (real(&d.join("../..")) != real(&g)).then_some("names another directory")
+                }
+                _ => Some("names another directory"),
             };
-            if elsewhere {
+            if let Some(what) = dir {
                 warn(format!(
-                    "{q}/commondir names another directory; git in that worktree reads config and hooks from there"
+                    "{q}/commondir {what}; git in that worktree reads config and hooks from {}",
+                    if what == "is missing" { "the directory it was in" } else { "there" }
                 ));
             }
             if worktree_config && d.join("config.worktree").exists() {

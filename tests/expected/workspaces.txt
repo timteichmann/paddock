@@ -22,6 +22,9 @@ paddock: error: refusing to use ROOT/home/.config/paddock: it is in a hidden dir
 $ paddock create claude b DATA/x
 paddock: error: refusing to use DATA/x: it overlaps DATA (paddock, its config or data, your runtime dir, tmux's sockets or Podman's storage)
 -> 1
+$ paddock create claude b BIN/x
+paddock: error: refusing to use BIN/x: it overlaps BIN (paddock, its config or data, your runtime dir, tmux's sockets or Podman's storage)
+-> 1
 $ paddock create claude b ROOT/stub/store/x
 paddock: error: refusing to use ROOT/stub/store/x: it overlaps ROOT/stub/store (paddock, its config or data, your runtime dir, tmux's sockets or Podman's storage)
 -> 1

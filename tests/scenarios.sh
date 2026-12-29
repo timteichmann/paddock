@@ -80,15 +80,16 @@ s_basic() {
   p rm a; p rm a --force; p rm a --force; p list
 }
 
+# Which names are valid is in the tests of src/validate.rs.
 s_names() {
   ready; p create claude a "$R/ws/a"
   p create claude; p create nosuch b "$R/b"; p create ../x b "$R/b"; p create base b "$R/b"
   local n
-  for n in Bad_Name -x a/b .. "$(printf 'a%.0s' {1..32})"; do p create claude "$n" "$R/b"; p start "$n"; done
-  for n in 1.2.3.4 https://x.y x.y:443 '*.x.y' com .com a..b -a.b "$(printf 'a%.0s' {1..64}).com"; do
+  for n in Bad_Name -x ..; do p create claude "$n" "$R/b"; p start "$n"; done
+  for n in 1.2.3.4 '*.x.y'; do
     p create claude b "$R/b" --domains "$n"; p domains a add "$n"
   done
-  for n in -rf .a 'a;b' a/b; do p create claude b "$R/b" --packages="$n"; p packages a add "$n"; done
+  for n in -rf 'a;b'; do p create claude b "$R/b" --packages="$n"; p packages a add "$n"; done
   p create claude b "$R/b" --settings nosuch; p create claude b "$R/b" --settings Bad
 }
 
@@ -109,7 +110,7 @@ s_arguments() {
 s_workspaces() {
   ready; p create claude a "$R/ws/a"
   local w
-  for w in / "$HOME" "$R" "$HOME/.ssh/x" "$C/x" "$C" "$PADDOCK_DATA_DIR/x" "$STUB/store/x" \
+  for w in / "$HOME" "$R" "$HOME/.ssh/x" "$C/x" "$C" "$PADDOCK_DATA_DIR/x" "${PADDOCK%/*}/x" "$STUB/store/x" \
     "$R/ws" "$R/ws/a/b"; do p create claude b "$w"; done
   ln -s "$R/ws/a/in" "$R/link"; p create claude b "$R/link/x"
   ln -s "$HOME/.config" "$R/link2"; p create claude b "$R/link2/x"
@@ -217,7 +218,7 @@ s_cleanup() {
   images other:1.0.0 claude:1.0.0 claude:1.1.0
   echo built=x >"$STUB/img/localhost%my-paddock-x:1" # not paddock's
   echo localhost/paddock-claude:1.1.0 >"$STUB/in-use"; echo x1 >"$STUB/dangling"
-  p prune; p purge --force --keep-images; ls -A "$HOME/.config"; ls -A "$R/ws"
+  p prune; p purge; p purge --force --keep-images; ls -A "$HOME/.config"; ls -A "$R/ws"
   p purge --force; p purge --force; ls "$STUB/img"
 }
 
@@ -264,10 +265,63 @@ s_git_names() {
   p check a
   del "$w/"$'x\r\e[2Ky' "$g/worktrees"
   mkdir -p "$w"/{1,2,3,4,5,6,7}/.git
-  p check a | sed 's#[1-7]/\.git#N/.git#g'; del "$w"/[1-7] # which five depends on the file system
+  p check a; del "$w"/[1-7]
   mkdir -p "$w"/d/{objects,refs}; p check a; echo x >"$w/d/HEAD"; p check a
   del "$w"/d/{objects,refs}; p check a; echo ../x >"$w/d/commondir"; p check a; del "$w/d"
   mkdir "$g/rebase-merge"; mkfifo "$g/rebase-merge/git-rebase-todo"; p check a
+}
+
+# What the agent could do so that a repository is not found.
+s_git_hidden() {
+  ready; local w=$R/ws/a g=$R/ws/a/.git; repo "$w"; p create claude a "$w"
+  # Only what can be entered: git cannot use the others either.
+  mkdir -p "$w/no/sub/.git" "$w/x y/sub/.git"; chmod 0 "$w/no"; chmod 0311 "$w/x y"; p check a
+  chmod 0755 "$w/no" "$w/x y"; del "$w/no" "$w/x y"; chmod 0311 "$w"; p check a; chmod 0755 "$w"
+  # objects and refs can be files for git. Without a .git also in the workspace itself.
+  mkdir "$w/d"; echo x | tee "$w/d/HEAD" "$w/d/objects" >"$w/d/refs"; p check a
+  p create claude b "$R/ws/b"; mv "$w/d"/* "$R/ws/b"; p check b
+  # Linked worktrees, which can be outside of the workspace.
+  mkdir "$g/worktrees/w"; p check a; echo ../.. >"$g/worktrees/w/commondir"; p check a
+  mkdir "$w/1"; mv "$g/worktrees/w" "$w/1/w"; ln -s ../../1/w "$g/worktrees/w"; p check a
+  del "$g/worktrees/w" "$w/1"
+  # Symlinks, which git follows.
+  mkdir "$w/2"; echo >"$w/2/x"
+  ln -s ../../2 "$g/refs/replace"; p check a; del "$g/refs/replace"
+  mkdir "$g/refs/replace"; ln -s ../../../2/x "$g/refs/replace/x"; p check a; del "$g/refs/replace"
+  mkdir -p "$g/modules/m"; ln -s x "$g/modules/m/config"; p check a; del "$g/modules/m"/config
+  ln -s ../../2 "$g/modules/n"; p check a; del "$g/modules"; ln -s ../2 "$g/modules"; p check a
+  del "$g/modules" "$w/2"
+  # Older versions of git create an empty .git/branches.
+  mkdir "$g/branches" "$g/remotes"; p check a; echo /x >"$g/branches/origin"; p check a
+  del "$g/branches/origin"; echo 'URL: /x' >"$g/remotes/origin"; p check a; del "$g/remotes"
+  mkdir -p "$g/modules/m"; echo x >"$g/modules/m/HEAD"; p check a; del "$g/modules"
+  # In .git, but not where git has repositories itself.
+  mkdir -p "$g"/{x,modules/m,worktrees/w}/{objects,refs}
+  echo x | tee "$g/HEAD" "$g/modules/m/HEAD" "$g/worktrees/w/HEAD" >"$g/x/HEAD"
+  echo ../.. >"$g/worktrees/w/commondir"; p check a; del "$g/x"
+  chmod 0311 "$g/modules" "$g/worktrees"; p check a; chmod 0755 "$g/modules" "$g/worktrees"
+}
+
+# What was accepted in the TUI is asked again when it is about something else now.
+s_git_state() {
+  ready; local w=$R/ws/a g=$R/ws/a/.git old=""; repo "$w"; p create claude a "$w"
+  state() { # what was done before
+    local new; new=$("$PADDOCK" check a --state 2>&1 | sed -n '$s/^paddock: state //p')
+    if [[ $new == "$old" ]]; then echo "$1: same"; else echo "$1: ${new:+another state}"; fi
+    old=$new
+  }
+  state clean; p check a --state
+  mkdir -p "$w/s/.git/hooks" "$w/t"; state nested; state nothing; echo x >"$w/file"; state file
+  echo '[core]' >"$w/s/.git/config"; state config; echo x >"$w/s/.git/hooks/h"; state hook
+  echo y >"$w/s/.git/hooks/h"; state 'hook changed'; echo /x >"$w/s/.git/commondir"; state commondir
+  printf '[core]\nhooksPath=h\n[include]\npath=../i\n' >"$w/s/.git/config"; state 'config with paths'
+  mkdir "$w/s/h"; echo >"$w/s/h/x"; state 'its hook'; echo x >"$w/s/i"; state 'its include'
+  # A submodule, whose .git is a file.
+  mkdir -p "$g/modules/t"/{objects,refs}; echo x >"$g/modules/t/HEAD"; state module
+  echo 'gitdir: ../.git/modules/t' >"$w/t/.git"; state checkout; echo x >"$g/modules/t/config"; state 'its config'
+  mkdir "$w"/{1,2,3,4,5}; mkdir "$w"/{1,2,3,4,5}/.git; state more; mkdir -p "$w/6/.git"; state 'one not shown'
+  mkdir "$g/rebase-merge"; echo pick >"$g/rebase-merge/git-rebase-todo"; state rebase
+  echo x 1 >"$g/rebase-merge/git-rebase-todo"; state exec; echo x 2 >"$g/rebase-merge/git-rebase-todo"; state 'another exec'
 }
 
 # Paths in .git/config: those the agent can write to are reported.
@@ -365,7 +419,7 @@ s_terminal() {
 # ------------------------------------------------------------------- driver --
 # Replaces what differs between runs and machines; shows control characters.
 normalize() {
-  sed -E "s#/tmux-$UID#/tmux-UID#g; s#$R/tmp/paddock\.[0-9a-f]+(/list\.txt)?#TMP#g; s#$R#ROOT#g; s#$PADDOCK_DATA_DIR#DATA#g
+  sed -E "s#/tmux-$UID#/tmux-UID#g; s#$R/tmp/paddock\.[0-9a-f]+(/list\.txt)?#TMP#g; s#$R#ROOT#g; s#$PADDOCK_DATA_DIR#DATA#g; s#${PADDOCK%/*}#BIN#g
     s/(PADDOCK_SESSION=|_ )[0-9a-f]{16}/\1ID/g; s/--user $(id -u):$(id -g) /--user UID:GID /
     s/^paddock [0-9]+\.[0-9]+\.[0-9]+[^ ]*/paddock VERSION/" | cat -v
 }

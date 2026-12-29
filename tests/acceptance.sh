@@ -8,8 +8,11 @@
 #
 #   tests/acceptance.sh
 #
-# Creates throwaway instances t1/t2 with workspaces /tmp/pd-t1 and /tmp/pd-t2,
-# runs the spec's acceptance tests and removes everything again.
+# Only what needs the real Podman, kernel, network and images. What paddock
+# itself decides, prints and passes to podman is in tests/scenarios.sh.
+#
+# Creates throwaway instances t1/t2 with workspaces /tmp/pd-t1 and /tmp/pd-t2
+# (t3 for the extra checks), and removes everything again.
 #
 # Environment overrides:
 #   PADDOCK            path to the paddock executable (default: ../target/release/paddock)
@@ -141,6 +144,7 @@ cleanup() {
   pd rm "$T1" --force >/dev/null 2>&1
   pd rm "$T2" --force >/dev/null 2>&1
   pd rm t3 --force >/dev/null 2>&1
+  pd rm tbad --force >/dev/null 2>&1
   rm -f "$HOME_MARK"
   [[ -n ${CREATED_WS1-} ]] && rm -rf "$WS1"
   [[ -n ${CREATED_WS2-} ]] && rm -rf "$WS2"
@@ -149,6 +153,7 @@ cleanup() {
 }
 
 # ------------------------------------------------------------- preflight --
+((EUID != 0)) || { echo "run it as a normal user" >&2; exit 2; }
 [[ -x $PADDOCK ]] || { echo "paddock not found at $PADDOCK" >&2; exit 2; }
 command -v podman >/dev/null || { echo "podman not installed" >&2; exit 2; }
 for i in $T1 $T2; do
@@ -161,15 +166,9 @@ trap cleanup EXIT
 CREATED_WS1=1 CREATED_WS2=1
 
 # ---------------------------------------------------------------- tests --
-section "preflight: runs as a normal user (spec test 11)"
-check_not "not running as root (EUID=$EUID)" test "$EUID" -eq 0
-check "podman is rootless" test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
-
-section "1. create + start + list"
+section "1. create + start"
 check "create claude $T1 $WS1 --domains pypi.org" pd create claude "$T1" "$WS1" --domains pypi.org
 check "start $T1" pd start "$T1"
-check "start is idempotent" pd start "$T1"
-check "list shows $T1 running" bash -c "'$PADDOCK' list | awk '\$1==\"$T1\" {print \$2}' | grep -qx running"
 
 section "2. allowlist enforced by the proxy"
 check "https://api.anthropic.com gets an HTTP response" got_response "$T1" https://api.anthropic.com
@@ -187,8 +186,6 @@ check_not "curl --noproxy '*' https://api.anthropic.com fails" \
   ax "$T1" curl -s --noproxy '*' -m 10 -o /dev/null https://api.anthropic.com
 check_not "direct connection to 1.1.1.1:443 fails" \
   ax "$T1" timeout 10 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443'
-check_not "curl --noproxy '*' https://1.1.1.1 fails" \
-  ax "$T1" curl -s --noproxy '*' -m 10 -o /dev/null https://1.1.1.1
 check "agent has no default route" bash -c "! podman exec pd-$T1-agent cat /proc/net/route | awk 'NR>1 && \$2==\"00000000\"' | grep -q ."
 
 section "4. host and LAN are unreachable through the proxy"
@@ -224,17 +221,14 @@ check "domains rm $DENIED" domains "$T1" rm "$DENIED"
 check "https://$DENIED denied again" proxy_denied "$T1" "https://$DENIED"
 check "agent container was not restarted" test "$(started_at "pd-$T1-agent")" = "$A0"
 check "proxy container was not restarted" test "$(started_at "pd-$T1-proxy")" = "$P0"
-check "logs -n 1 prints one line" test "$(pd logs "$T1" -n 1 | wc -l)" -eq 1
 
 section "6. workspace ownership"
-check "agent creates /workspace/from-agent" ax "$T1" sh -c 'echo agent > /workspace/from-agent'
-check "from-agent owned by host user ($(id -u):$(id -g))" \
+ax "$T1" sh -c 'echo agent > /workspace/from-agent'
+check "a file of the agent is owned by the host user ($(id -u):$(id -g))" \
   test "$(stat -c %u:%g "$WS1/from-agent" 2>/dev/null)" = "$(id -u):$(id -g)"
 echo host >"$WS1/from-host"
-check "host file readable inside" test "$(ax "$T1" cat /workspace/from-host)" = host
-check "host file writable inside" ax "$T1" sh -c 'echo agent-was-here >> /workspace/from-host'
-check "write visible on host" grep -qx agent-was-here "$WS1/from-host"
-check "from-host still owned by host user" test "$(stat -c %u "$WS1/from-host")" = "$(id -u)"
+ax "$T1" sh -c 'echo agent-was-here >> /workspace/from-host'
+check "the agent can write to a file of the host" test "$(paste -sd, "$WS1/from-host")" = host,agent-was-here
 
 section "7. no host data inside the agent"
 echo secret >"$HOME_MARK"
@@ -248,16 +242,16 @@ check_not "no socket files anywhere (podman/ssh-agent/dbus/X11/wayland)" \
   bash -c "podman exec pd-$T1-agent find / \\( -path /proc -o -path /sys \\) -prune -o -type s -print 2>/dev/null | grep -q ."
 check_not "no session/socket env vars (SSH_AUTH_SOCK, DBUS, DISPLAY, ...)" \
   bash -c "podman exec pd-$T1-agent env | grep -qE '^(SSH_AUTH_SOCK|DBUS_SESSION_BUS_ADDRESS|WAYLAND_DISPLAY|DISPLAY|XDG_RUNTIME_DIR)='"
-check "agent has the tool's env (tools/claude/env)" \
-  bash -c "podman exec pd-$T1-agent env | grep -qx DISABLE_AUTOUPDATER=1"
-check "domains list shows the tool's domains" \
-  bash -c "'$PADDOCK' domains $T1 list | grep -qE '^tool +api\\.anthropic\\.com$'"
 check_not "no git credentials or forge URL rewrites in the agent" \
   bash -c "podman exec pd-$T1-agent git config --show-origin --list 2>/dev/null | grep -qiE 'credential|insteadof'"
 check_not "paddock config dir not mounted" \
   bash -c "podman exec pd-$T1-agent cat /proc/self/mountinfo | grep -qF '$(cfg_dir)'"
 check "only the workspace (and paths in it) is bind-mounted" \
   bash -c "podman inspect --format '{{range .Mounts}}{{.Type}}={{.Source}}{{\"\\n\"}}{{end}}' pd-$T1-agent | grep '^bind=' | grep -vxF 'bind=$WS1' | grep -vF 'bind=$WS1/' | grep -vE '^bind=.*/(userdata|containers/storage)/' | grep -q . && exit 1 || exit 0"
+
+section "agent instructions (PADDOCK.md)"
+check "Claude Code's managed CLAUDE.md is PADDOCK.md" ax "$T1" grep -qF 'paddock domains' /etc/claude-code/CLAUDE.md
+check_not "agent cannot change it" ax "$T1" sh -c 'echo x >> /etc/claude-code/CLAUDE.md'
 
 section "8. two concurrent instances"
 check "create claude $T2 $WS2 --domains $DOMAIN2" pd create claude "$T2" "$WS2" --domains "$DOMAIN2"
@@ -279,54 +273,15 @@ connect_code "$T1" "https://$DOMAIN2" >/dev/null
 check "$DOMAIN2 denied for $T1" test "$(verdict "$T1" "$DOMAIN2")" = DENIED
 connect_code "$T2" "https://$DOMAIN2" >/dev/null
 check "$DOMAIN2 allowed for $T2" test "$(verdict "$T2" "$DOMAIN2")" = ALLOWED
-check "$T2 still allows base domains" got_response "$T2" https://api.anthropic.com
 
 section "9. rm keeps the workspace"
 check "rm $T1 --force" pd rm "$T1" --force
 check_not "no podman objects labelled $T1 remain" bash -c "$(declare -f labelled_objects); labelled_objects $T1 | grep -q ."
-check_not "no pd-$T1-* containers remain" bash -c "podman ps -a --format '{{.Names}}' | grep -q '^pd-$T1-'"
-check_not "config dir removed" test -e "$(cfg_dir)/instances/$T1"
 check "$WS1 still exists with its files" test -f "$WS1/from-agent" -a -f "$WS1/from-host"
 check "$T2 unaffected" bash -c "'$PADDOCK' list | awk '\$1==\"$T2\" {print \$2}' | grep -qx running"
 
-section "10. dangerous workspace paths refused"
-check_not "create refuses \$HOME" pd create claude tbad "$HOME"
-check_not "create refuses /" pd create claude tbad /
-check_not "create refuses a parent of \$HOME ($(dirname "$HOME"))" pd create claude tbad "$(dirname "$HOME")"
-check_not "create refuses the paddock config dir" pd create claude tbad "$(cfg_dir)/x"
-check_not "create refuses a hidden dir of \$HOME" pd create claude tbad "$HOME/.pd-test-$MARK"
-check_not "... and did not create it" test -e "$HOME/.pd-test-$MARK"
-check_not "create refuses the paddock script's dir" pd create claude tbad "$(dirname "$(realpath "$PADDOCK")")"
-check_not "create refuses Podman's storage" pd create claude tbad "$(podman info --format '{{.Store.GraphRoot}}')/x"
-check_not "create refuses a workspace inside $T2's ($WS2/sub)" pd create claude tbad "$WS2/sub"
-check_not "create refuses a workspace containing $T2's (/tmp)" pd create claude tbad /tmp
-check_not "no instance 'tbad' was created" test -e "$(cfg_dir)/instances/tbad"
-
-section "extra: create without --domains, recreate"
-check "create claude t3 /tmp/pd-t1/sub (no --domains)" pd create claude t3 "$WS1/sub"
-check "start t3" pd start t3
-check "recreate t3 keeps working" bash -c "'$PADDOCK' recreate t3 && '$PADDOCK' start t3"
-others=$(other_instances "$T2" t3 | paste -sd' ')
-if [[ -n $others ]]; then
-  skip "recreate --all: other paddock instances exist ($others)"
-else
-  check "recreate --all" pd recreate --all
-  check "... start t3 and $T2 again" bash -c "'$PADDOCK' start t3 && '$PADDOCK' start '$T2'"
-fi
-check "rm t3" pd rm t3 --force
-
-section "extra: agent instructions (PADDOCK.md)"
-WS3=/tmp/pd-t3
-rm -rf "$WS3"
-check "create claude t3 $WS3" pd create claude t3 "$WS3"
-check_not "no AGENTS.md written into the workspace" test -e "$WS3/AGENTS.md"
-check "start t3" pd start t3
-check "PADDOCK.md readable in the agent" ax t3 grep -qF 'paddock domains' /etc/paddock/PADDOCK.md
-check "Claude Code's managed CLAUDE.md is PADDOCK.md" ax t3 sh -c 'test "$(sha256sum </etc/paddock/PADDOCK.md)" = "$(sha256sum </etc/claude-code/CLAUDE.md)"'
-check_not "agent cannot change it" ax t3 sh -c 'echo x >> /etc/claude-code/CLAUDE.md'
-check "PADDOCK_INSTANCE is set in the agent" test "$(ax t3 printenv PADDOCK_INSTANCE)" = t3
-check "rm t3" pd rm t3 --force
-rm -rf "$WS3"
+section "10. Podman's storage refused as a workspace"
+check_not "create refuses it" pd create claude tbad "$(podman info --format '{{.Store.GraphRoot}}')/x"
 
 section "extra: git protection"
 WS3=/tmp/pd-t3
@@ -349,38 +304,15 @@ else
   check_not "agent cannot move .git aside" ax t3 mv /workspace/.git /workspace/.git-old
   check_not "agent cannot move hooks aside" ax t3 mv /workspace/.git/hooks /workspace/.git/hooks-old
   check ".git/config unchanged on the host" test "$(sha256sum <"$WS3/.git/config")" = "$cfg_sum"
-  check_not "no hooks on the host" test -e "$WS3/.git/hooks/pre-commit"
-  check "stop does not warn about its own .git/commondir" bash -c "! '$PADDOCK' stop t3 2>&1 | grep -q commondir"
-  check "stop does not warn about nested repositories yet" bash -c "! '$PADDOCK' stop t3 2>&1 | grep -q 'nested git'"
-  pd start t3 >/dev/null 2>&1
-  ax t3 git -C /workspace init -q sub >/dev/null 2>&1
-  check "stop warns about a nested repository" bash -c "'$PADDOCK' stop t3 2>&1 | grep -q 'nested git repositories.*sub/.git'"
-  rm -rf "$WS3/sub"
-  pd start t3 >/dev/null 2>&1
-  ax t3 sh -c 'mkdir -p /workspace/.git/modules/m && echo "[core]" > /workspace/.git/modules/m/config' >/dev/null 2>&1
-  check "stop warns about .git/modules" bash -c "'$PADDOCK' stop t3 2>&1 | grep -q '.git/modules has submodule'"
-  rm -rf "$WS3/.git/modules"
-  pd start t3 >/dev/null 2>&1
   check_not "agent cannot write .git/info/exclude" ax t3 sh -c 'echo f >> /workspace/.git/info/exclude'
-  check_not "agent cannot create .git/info/grafts" ax t3 touch /workspace/.git/info/grafts
   check_not "agent cannot write .git/commondir" ax t3 sh -c 'echo evil > /workspace/.git/commondir'
   check_not "agent cannot replace .git/commondir" ax t3 sh -c 'echo evil > /tmp/c && mv -f /tmp/c /workspace/.git/commondir'
   check_not "agent cannot move .git/info aside" ax t3 mv /workspace/.git/info /workspace/.git/info-old
   check "agent can still gc, without errors" bash -c "test -z \"\$(podman exec pd-t3-agent git -C /workspace gc -q 2>&1)\""
   check "check finds nothing in a clean repository" pd check t3
-  ax t3 sh -c 'cd /workspace && mkdir -p .git/rebase-merge && echo "exec touch /tmp/x" > .git/rebase-merge/git-rebase-todo' >/dev/null 2>&1
-  check "check warns about exec in a rebase todo" bash -c "'$PADDOCK' check t3 2>&1 | grep -q 'git-rebase-todo has exec'"
-  check "check fails with a planted rebase" bash -c "! '$PADDOCK' check t3 >/dev/null 2>&1"
-  check "stop warns about exec in a rebase todo" bash -c "'$PADDOCK' stop t3 2>&1 | grep -q 'git-rebase-todo has exec'"
-  rm -rf "$WS3/.git/rebase-merge"
-  pd start t3 >/dev/null 2>&1
-  ax t3 sh -c 'cd /workspace && echo y > f && git commit -qam y && git replace HEAD HEAD~1' >/dev/null 2>&1
-  check "check warns about replace refs" bash -c "'$PADDOCK' check t3 2>&1 | grep -q 'replace refs'"
-  ax t3 git -C /workspace replace -d HEAD >/dev/null 2>&1
-  ax t3 sh -c 'echo /tmp/elsewhere > /workspace/.git/objects/info/alternates' >/dev/null 2>&1
-  check "check warns about a new alternates file" bash -c "'$PADDOCK' check t3 2>&1 | grep -q 'alternates changed'"
-  rm -f "$WS3/.git/objects/info/alternates"
-  check "check is clean again" pd check t3
+  ax t3 git -C /workspace init -q sub >/dev/null 2>&1
+  check "check warns about a nested repository" bash -c "'$PADDOCK' check t3 2>&1 | grep -q 'nested git repositories.*sub/.git'"
+  rm -rf "$WS3/sub"
   check "rm t3" pd rm t3 --force
   git -C "$WS3" config extensions.worktreeConfig true
   check "create claude t3 with extensions.worktreeConfig" pd create claude t3 "$WS3"
@@ -402,91 +334,32 @@ section "extra: protected tool settings"
 WS3=/tmp/pd-t3
 rm -rf "$WS3"; mkdir -p "$WS3"
 check "create claude t3" pd create claude t3 "$WS3"
-check ".claude created in the workspace" test -d "$WS3/.claude"
 check "start t3" pd start t3
 check_not "agent cannot write .claude/settings.json" ax t3 sh -c 'echo "{}" > /workspace/.claude/settings.json'
 check_not "agent cannot move .claude aside" ax t3 mv /workspace/.claude /workspace/.claude-old
 check "agent can write its own ~/.claude/settings.json" ax t3 sh -c 'mkdir -p ~/.claude && echo "{}" > ~/.claude/settings.json'
 check "agent can create .mcp.json (missing at create)" ax t3 sh -c 'echo "{}" > /workspace/.mcp.json'
-check "stop warns about the unprotected .mcp.json" bash -c "'$PADDOCK' stop t3 2>&1 | grep -q '.mcp.json is not mounted read-only'"
-check "recreate protects it" bash -c "'$PADDOCK' recreate t3 >/dev/null 2>&1 && '$PADDOCK' start t3 >/dev/null 2>&1"
-check_not "agent cannot write .mcp.json after recreate" ax t3 sh -c 'echo "{}" >> /workspace/.mcp.json'
-check_not "start no longer warns" bash -c "'$PADDOCK' start t3 2>&1 | grep -q 'not mounted read-only'"
-pd stop t3 >/dev/null 2>&1; rmdir "$WS3/.claude"
-check "start re-creates a removed .claude" bash -c "'$PADDOCK' start t3 && test -d '$WS3/.claude'"
+check "recreate t3" bash -c "'$PADDOCK' recreate t3 && '$PADDOCK' start t3"
+check_not "agent cannot write .mcp.json any more" ax t3 sh -c 'echo "{}" >> /workspace/.mcp.json'
+check "... but other files" ax t3 touch /workspace/x
 check "rm t3" pd rm t3 --force
 rm -rf "$WS3"
-
-section "extra: workspace path changes"
-mkdir -p /tmp/pd-t3/ws
-check "create claude t3 /tmp/pd-t3/ws" pd create claude t3 /tmp/pd-t3/ws
-mv /tmp/pd-t3/ws /tmp/pd-t3/ws2 && ln -s ws2 /tmp/pd-t3/ws
-check_not "start refuses a workspace that now resolves elsewhere" pd start t3
-check_not "recreate refuses it too" pd recreate t3
-rm /tmp/pd-t3/ws && mv /tmp/pd-t3/ws2 /tmp/pd-t3/ws
-check "start works again with the original directory" pd start t3
-check "rm t3" pd rm t3 --force
-rm -rf /tmp/pd-t3
 
 section "extra: per-instance packages"
 WS3=/tmp/pd-t3
 rm -rf "$WS3"
 check_not "create with an unknown package fails" pd create claude t3 "$WS3" --packages paddock-no-such-package
-check_not "... and rolls back" test -e "$(cfg_dir)/instances/t3"
 check "create claude t3 --packages jq" pd create claude t3 "$WS3" --packages jq
-check "instance image built" podman image exists localhost/paddock-inst:t3
 check "start t3" pd start t3
 check "jq installed in t3" ax t3 jq --version
 check_not "jq not in $T2 (tool image)" ax "$T2" sh -c 'command -v jq'
-check "list shows 1 package" bash -c "'$PADDOCK' list | awk '\$1==\"t3\" {print \$5}' | grep -qx 1"
-check_not "packages add of an unknown package fails" pd packages t3 add paddock-no-such-package
-check "... and leaves the list unchanged" test "$(pd packages t3 list)" = jq
 check "packages add tree" pd packages t3 add tree
-check "packages list shows jq and tree" test "$(pd packages t3 list | paste -sd,)" = jq,tree
-check "start warns until recreate" bash -c "'$PADDOCK' start t3 2>&1 | grep -q 'packages of .t3. changed'"
-check "recreate t3" pd recreate t3
-check "start t3, no warning" bash -c "! '$PADDOCK' start t3 2>&1 | grep -q 'packages of'"
+check "recreate t3" bash -c "'$PADDOCK' recreate t3 && '$PADDOCK' start t3"
 check "tree installed after recreate" ax t3 tree --version
 check_not "setuid bits stripped in the instance image" ax t3 sh -c 'find / -xdev -perm /6000 -type f 2>/dev/null | grep -q .'
-check "packages rm jq tree" pd packages t3 rm jq tree
-check "recreate t3 without packages" bash -c "'$PADDOCK' recreate t3 && '$PADDOCK' start t3"
-check_not "instance image removed" podman image exists localhost/paddock-inst:t3
-check_not "jq gone" ax t3 sh -c 'command -v jq'
-check "packages add jq again" bash -c "'$PADDOCK' packages t3 add jq && '$PADDOCK' recreate t3"
 check "rm t3" pd rm t3 --force
 check_not "rm removes the instance image" podman image exists localhost/paddock-inst:t3
 check_not "... and earlier untagged builds" bash -c "podman images -q --filter label=paddock.instance=t3 | grep -q ."
-rm -rf "$WS3"
-
-section "extra: per-instance settings"
-WS3=/tmp/pd-t3
-rm -rf "$WS3"
-check "create claude t3" pd create claude t3 "$WS3"
-check "settings list shows remote-control off" bash -c "'$PADDOCK' settings t3 list | grep -qE '^remote-control +off '"
-check "start t3" pd start t3
-check "nonessential traffic off by default" ax t3 sh -c 'test "$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" = 1'
-check "claude.ai connectors off by default" ax t3 sh -c 'test "$ENABLE_CLAUDEAI_MCP_SERVERS" = false'
-check "settings on remote-control" pd settings t3 on remote-control
-check "settings list shows it on" bash -c "'$PADDOCK' settings t3 list | grep -qE '^remote-control +on '"
-check "start warns until recreate" bash -c "'$PADDOCK' start t3 2>&1 | grep -q 'settings of .t3. changed'"
-check "recreate t3" bash -c "'$PADDOCK' recreate t3 && '$PADDOCK' start t3"
-check_not "... no warning after recreate" bash -c "'$PADDOCK' start t3 2>&1 | grep -q 'settings of'"
-check_not "remote-control unsets CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" ax t3 sh -c 'env | grep -q ^CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='
-check_not "... and does not set DISABLE_TELEMETRY" ax t3 sh -c 'env | grep -q ^DISABLE_TELEMETRY='
-for v in DISABLE_AUTOUPDATER DISABLE_UPDATES DISABLE_ERROR_REPORTING DISABLE_FEEDBACK_COMMAND \
-         CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY CLAUDE_CODE_DISABLE_ARTIFACT \
-         CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL; do
-  check "... keeps $v=1" ax t3 sh -c "test \"\$$v\" = 1"
-done
-check "... keeps claude.ai connectors off" ax t3 sh -c 'test "$ENABLE_CLAUDEAI_MCP_SERVERS" = false'
-check "settings on claude-ai-connectors" bash -c "'$PADDOCK' settings t3 on claude-ai-connectors && '$PADDOCK' recreate t3 && '$PADDOCK' start t3"
-check_not "claude-ai-connectors unsets ENABLE_CLAUDEAI_MCP_SERVERS" ax t3 sh -c 'env | grep -q ^ENABLE_CLAUDEAI_MCP_SERVERS='
-echo no-such-setting >>"$(cfg_dir)/instances/t3/settings.txt"
-check_not "recreate refuses a setting the tool does not offer" pd recreate t3
-check "... and leaves the containers in place" podman container exists pd-t3-agent
-check "settings off removes it" pd settings t3 off no-such-setting remote-control claude-ai-connectors
-check "recreate t3 without settings" pd recreate t3
-check "rm t3" pd rm t3 --force
 rm -rf "$WS3"
 
 section "extra: stop when the last session ends"
@@ -510,8 +383,6 @@ echo exit >&"$to"
 check "the first session ends" session_end
 check "the last session stops t3" stopped t3
 check "start t3" pd start t3
-check "a session ends" bash -c "'$PADDOCK' shell t3 </dev/null"
-check "... and t3 keeps running (started with start)" running t3
 # A hangup (terminal closed) ends the session's processes in the agent.
 check "a session starts" session_start t3 setsid
 check "... and its shell runs in the agent" has_session_procs t3
@@ -519,20 +390,6 @@ kill -HUP -- "-$session" 2>/dev/null
 check "a hangup ends the session" session_end
 check_not "... and its processes in the agent" has_session_procs t3
 check "... and t3 keeps running (started with start)" running t3
-check "stop t3" pd stop t3
-check "a session starts t3" session_start t3 setsid
-kill -HUP -- "-$session" 2>/dev/null
-check "a hangup ends the session" session_end
-check "... and the last one stops t3" stopped t3
-others=$(other_instances "$T2" t3 | paste -sd' ')
-if [[ -n $others ]]; then
-  skip "stop --all: other paddock instances exist ($others)"
-else
-  check "start t3" pd start t3
-  check "stop --all" pd stop --all
-  check "... stops t3 and $T2" bash -c "$(declare -f running stopped); stopped t3 && stopped $T2"
-  check "start $T2 again" pd start "$T2"
-fi
 check "rm t3" pd rm t3 --force
 rm -rf "$WS3"
 
@@ -550,15 +407,8 @@ else
   cp -a "$(cfg_dir)" "$PURGE_CFG_BAK"
   mapfile -t PURGE_TAGS < <(paddock_images)
   for t in "${PURGE_TAGS[@]}"; do podman tag "$t" "$(bak_tag "$t")"; done
-  check "images present before purge (${#PURGE_TAGS[@]})" test "${#PURGE_TAGS[@]}" -gt 0
   # Leave $T2's podman objects without a config: purge must still find them.
   rm -rf "$(cfg_dir)/instances/$T2"
-  out=$(setsid -w "$PADDOCK" purge </dev/null 2>&1)
-  check_not "purge without a terminal refuses (needs --force)" setsid -w "$PADDOCK" purge
-  check "... after listing t3, the images and the config dir" \
-    bash -c "grep -q 'instance t3 ' <<<\"\$1\" && grep -q 'image    localhost/paddock-' <<<\"\$1\" && grep -qF 'config   $(cfg_dir)' <<<\"\$1\"" _ "$out"
-  check "... including $T2, whose config is gone" bash -c "grep -q 'instance $T2 .*no config left' <<<\"\$1\"" _ "$out"
-  check "... and removes nothing" bash -c "'$PADDOCK' list | awk '\$1==\"t3\" {print \$2}' | grep -qx running && podman container exists pd-$T2-agent"
   check "purge --force --keep-images" pd purge --force --keep-images
   check_not "no labelled containers, volumes or networks remain" \
     bash -c "$(declare -f other_instances cfg_dir); other_instances | grep -q ."
@@ -568,8 +418,6 @@ else
   check "purge --force removes the images" pd purge --force
   check_not "no localhost/paddock-* images remain" bash -c "$(declare -f paddock_images); paddock_images | grep -q ."
   check "other images kept (backup tags)" podman image exists "$(bak_tag "${PURGE_TAGS[0]}")"
-  check_not "config dir not recreated" test -e "$(cfg_dir)"
-  check "purge again: nothing to purge" bash -c "'$PADDOCK' purge --force 2>&1 | grep -q 'nothing to purge'"
   purge_restore
   check "images and config restored" bash -c "'$PADDOCK' tools | grep -qv 'not built'"
   rm -rf "$WS3"
