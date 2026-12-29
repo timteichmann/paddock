@@ -90,6 +90,8 @@ off. `paddock attach` never uses them.
   but that of the agent. See [Security](security.md) before you run what the agent wrote.
 - Each time before the shell opens, the workspace is checked (as with `c`). If there are
   warnings, the pane shows them and asks first, as a prompt may already run git.
+- The workspace is checked again each time you go to that pane (`F6` or a click), as the agent
+  may have changed it since. New warnings are shown first; anything but `y` goes back.
 - If you make the terminal narrower than `split_width`, only one pane is shown. A shell that
   you left does not open again by itself; press `F6`.
 - When the agent ends, `Enter` returns to the TUI. `F8` needs no `Enter`, unless there are

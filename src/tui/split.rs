@@ -46,15 +46,49 @@ tmux kill-session
 "#;
 
 /// Runs the user's shell, not as a login shell. Checks the workspace before, as
-/// a prompt may already run git there, and asks if there are warnings.
+/// a prompt may already run git there, and asks if there are warnings; again if
+/// others came until the answer.
 const HOST_PANE: &str = r##"
-if ! found=$("$1" check "$2" 2>&1); then
+accepted=
+until found=$("$1" check "$2" 2>&1) || [ "$found" = "$accepted" ]; do
   printf "%s\n\nOpen a shell of the host in this workspace anyway? [y/N] " "$found"
   read -r reply
   case $reply in [yY]|[yY][eE][sS]) ;; *) exit 0 ;; esac
-fi
+  accepted=$found
+done
+# From now on, RECHECK looks for others.
+tmux set -p @paddock_accepted "$accepted" \; set -p @paddock_open 1
 shell=$(tmux display-message -p "#{default-shell}")
 exec "$shell"
+"##;
+
+/// Checks the workspace again when the host's pane is entered: the agent may have
+/// changed it since. Fails if there are warnings the user has not accepted, and
+/// keeps them for ACCEPT.
+const RECHECK: &str = r##"
+# The pane still checks or asks itself.
+[ "$(tmux show-options -pqv -t "$3" @paddock_open)" = 1 ] || exit 0
+if found=$("$1" check "$2" 2>&1); then
+  tmux set -p -t "$3" -u @paddock_accepted
+  exit 0
+fi
+[ "$found" != "$(tmux show-options -pqv -t "$3" @paddock_accepted)" ] || exit 0
+tmux set -p -t "$3" @paddock_found "$found"
+exit 1
+"##;
+
+/// Shows the warnings of RECHECK. Goes back to the agent unless they are accepted.
+const ACCEPT: &str = r##"
+back() {
+  tmux select-pane -Z -t "$(tmux list-panes -s -f "#{@paddock_agent}" -F "#{pane_id}")"
+  exit 0
+}
+trap back INT HUP TERM
+pane=$(tmux show-options -wv @paddock_in)
+found=$(tmux show-options -pqv -t "$pane" @paddock_found)
+printf "%s\n\nThis is new since the shell of the host was opened. Go to it anyway? [y/N] " "$found"
+read -r reply
+case $reply in [yY]|[yY][eE][sS]) tmux set -p -t "$pane" @paddock_accepted "$found" ;; *) back ;; esac
 "##;
 
 /// Version in the output of `tmux -V`, such as "tmux 3.5a" or "tmux next-3.6".
@@ -111,9 +145,10 @@ pub fn command(ctx: &Ctx, args: &[&str]) -> Res<Option<Command>> {
     let ws = ctx.existing_instance(name)?.verify_workspace()?;
     let Some(socket) = socket(&ws)? else { return Ok(None) };
     let exe = std::env::current_exe()?;
-    let words = ["sh".as_ref(), "-c".as_ref(), HOST_PANE.as_ref(), "sh".as_ref(), exe.as_os_str()];
-    let host: Vec<String> =
-        words.into_iter().chain([name.as_ref()]).map(|w| quoted(&w.to_string_lossy())).collect();
+    let script = |text: &str| {
+        let words = ["sh", "-c", text, "sh", &exe.to_string_lossy(), name];
+        words.map(quoted).join(" ")
+    };
 
     let mut c = Command::new("tmux");
     // A server of its own, also inside another tmux.
@@ -123,7 +158,9 @@ pub fn command(ctx: &Ctx, args: &[&str]) -> Res<Option<Command>> {
     c.current_dir(ws);
     c.args(["start-server", ";", "set", "-g", "@paddock_width", &width.to_string(), ";"]);
     c.args(["set", "-g", "mouse", if ctx.cfg("mouse") == "yes" { "on" } else { "off" }, ";"]);
-    c.args(["set", "-g", "default-command", &format!("exec {}", host.join(" ")), ";"]);
+    c.args(["set", "-g", "default-command", &format!("exec {}", script(HOST_PANE)), ";"]);
+    c.args(["set", "-g", "@paddock_recheck", &script(RECHECK), ";"]);
+    c.args(["set", "-g", "@paddock_accept", &script(ACCEPT), ";"]);
     c.args(["new-session", "--", "sh", "-c", AGENT_PANE, "sh", name]).arg(&exe).args(args);
     c.args([";", "set", "-p", "@paddock_agent", name]);
     // Later, share/tmux.conf opens it when the terminal gets wider.

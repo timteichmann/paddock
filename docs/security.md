@@ -42,6 +42,10 @@ other tools on a workspace the agent can write to.
   settings and the like run with your full permissions there.
 - The TUI can open a shell of the host next to the agent (`split_width`). The agent
   cannot reach it or its tmux, but what you type there runs with your permissions.
+  The workspace is checked when you go to that shell, not while you stay in it: with a
+  prompt that shows the git status, what the agent plants meanwhile (see
+  [nested repositories](#git)) can run at the next prompt. Go back to the agent's
+  pane when you are done, or set `split_width=` to have no such shell.
 - Kernel and Podman escapes are out of scope; use a VM for untrusted code.
 
 ## Workspace paths

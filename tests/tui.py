@@ -477,6 +477,33 @@ def split(tmp):
     t.keys("echo yes-$((40+2))\n")
     check("... and yes opens it", t.shows("yes-42"), t.out)
     t.until(lambda: calls().count("\nsession\n") > n)
+    # Changes of the agent while the shell is open.
+    t.keys("\x1b[17~")
+    panes(["agent*", "host"])
+    t.keys("\x1b[17~")
+    panes(["agent", "host*"])
+    t.keys("echo same-$((40+2))\n")
+    check("warnings that were accepted do not come again", t.shows("same-42"), t.out)
+    t.keys("\x1b[17~")
+    panes(["agent*", "host"])
+    (r / "ws/sub/.git").mkdir(parents=True)
+    for how, enter in ("F6", "\x1b[17~"), ("a click", "\x1b[<0;150;10M\x1b[<0;150;10m"):
+        t.keys(enter)
+        check(f"new ones come with {how}", t.shows("Go to it anyway?"), t.out)
+        t.keys("\n")
+        check("... and no goes back to the agent", panes(["agent*", "host"]), t.out)
+        t.until(lambda: False, 0.3)
+    t.keys("\x1b[17~")
+    t.shows("Go to it anyway?")
+    t.keys("y\n")
+    t.until(lambda: "sub/.git" in tmux("show-options", "-pqv", "-t", ":.1", "@paddock_accepted"))
+    # Keys go to the question until it is closed, which takes a moment.
+    for _ in range(10):
+        t.keys("echo go-$((40+2))\n")
+        if t.until(lambda: b"go-42" in t.out, 0.5):
+            break
+    check("... and yes goes to the host", b"go-42" in t.out and panes(["agent", "host*"]), t.out)
+    shutil.rmtree(r / "ws/sub")
     f8("y")
     check("F8 leaves the warnings to read", t.shows("Press Enter"), t.out)
     t.keys("\x1b[17~")
