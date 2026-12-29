@@ -155,11 +155,12 @@ own home volume `pd-web-home` and survives `stop`/`start` and `recreate`
 
 ### TUI
 
-`paddock tui` lists the instances and follows the proxy log of the selected one.
-`Tab` switches between the two, `?` shows all keys:
+`paddock tui` lists the instances and follows the proxy log of the selected one. `Tab` switches between the two, `?` shows all keys:
 
-- `Enter` attaches: the session gets the whole terminal, and the TUI is back when
-  it ends. `s` starts the instance (it keeps running), `x` stops it after asking.
+- `Enter` attaches, `Y` attaches with `--yolo` after asking, `b` opens a shell. The
+  session gets the whole terminal, and the TUI is back when it ends.
+- `s` starts the instance (it keeps running), `x` stops it, `r` recreates it, `c`
+  checks the workspace. `D` removes the instance once you typed its name.
 - `a` allows the host of the selected denied request, or of the last denied one if
   none is selected. It asks first and shows the exact domain: `y` allows that, `w`
   also its subdomains. The agent chooses which hosts show up here, so check the name.
@@ -168,8 +169,8 @@ own home volume `pd-web-home` and survives `stop`/`start` and `recreate`
 
 The TUI runs the commands above, so it does what they do; their warnings appear
 under the log. To create instances or change packages and settings, use the
-commands. `cargo build --release --no-default-features` builds paddock without
-the TUI and most of its dependencies.
+commands. `cargo build --release --no-default-features` builds paddock without the TUI and
+most of its dependencies.
 
 ### Stopping
 

@@ -104,7 +104,9 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>) -> Res<()> {
                 Event::Log(..) | Event::LogEnded(_) => {}
                 Event::Output(l) => app.message(l),
                 Event::Done(ok) => {
-                    if let Some(b) = app.busy.take().filter(|_| !ok) {
+                    // `check` fails when it warns, which says enough.
+                    let failed = |b: &String| !ok && !b.starts_with("paddock check ");
+                    if let Some(b) = app.busy.take().filter(failed) {
                         app.message(format!("error: '{b}' failed"));
                     }
                     if app.quitting {
@@ -130,9 +132,9 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>) -> Res<()> {
         };
         match action {
             Some(Action::Quit) => return Ok(()),
-            Some(Action::Attach(name)) => {
+            Some(Action::Session(args)) => {
                 log.reset();
-                attach(terminal, &name)?;
+                session(terminal, &args)?;
                 let _ = wake.send(());
             }
             Some(Action::Run(args)) => {
@@ -147,10 +149,11 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>) -> Res<()> {
     }
 }
 
-/// Hands the terminal to `paddock attach`, then takes it back.
-fn attach(terminal: &mut DefaultTerminal, name: &str) -> Res<()> {
+/// Hands the terminal to `paddock attach` or `shell`, then takes it back.
+fn session(terminal: &mut DefaultTerminal, args: &[String]) -> Res<()> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     ratatui::restore();
-    let status = worker::paddock(&["attach", name])
+    let status = worker::paddock(&args)
         .and_then(|mut c| c.status().map_err(Fail::from))
         .inspect_err(Fail::report);
     signals::forget_interrupt();
@@ -160,7 +163,7 @@ fn attach(terminal: &mut DefaultTerminal, name: &str) -> Res<()> {
         Ok(s) if !s.success() => format!(" with {s}"),
         _ => String::new(),
     };
-    err_line(&format!("\nSession of '{name}' ended{how}. Press Enter to return to paddock."));
+    err_line(&format!("\nSession of '{}' ended{how}. Press Enter to return to paddock.", args[1]));
     let _ = stdin().read_line(&mut String::new());
     signals::forget_interrupt();
     enable_raw_mode()?;

@@ -17,8 +17,13 @@ Tab          switch between the instances and the log
 Up/Down j/k  select; also PgUp, PgDn, Home, End
 
 Enter        attach: run the tool in the instance
+Y            attach with --yolo: the tool does not ask
+b            shell (bash) in the instance
 s            start the instance; it keeps running
 x            stop the instance
+c            check the workspace before using git on the host
+r            recreate, e.g. after changes of packages or settings
+D            remove the instance, with its login
 
 a            allow the host of the selected denied request
              (of the last one if none is selected)
@@ -196,7 +201,7 @@ fn status(f: &mut Frame, app: &App, area: Rect) {
         Some(b) if app.quitting => Line::from(format!("quitting when '{b}' is done")).yellow(),
         Some(b) => Line::from(format!("running '{b}' ...")).yellow(),
         None => Line::from(
-            "Enter attach  s start  x stop  a allow host  d denied only  Tab switch  ? help  q quit",
+            "Enter attach  b shell  s start  x stop  a allow host  d denied only  ? all keys  q quit",
         )
         .dim(),
     };
@@ -216,6 +221,24 @@ fn dialog(f: &mut Frame, app: &App, d: &Dialog) {
         Dialog::Stop(name) => (
             " stop ",
             format!("Stop '{name}'? This ends its sessions.\n\ny  stop\nany other key  cancel"),
+        ),
+        Dialog::Yolo(name) => (
+            " attach with --yolo ",
+            format!(
+                "Run the tool in '{name}' without its permission prompts? It will run commands and edit files in the workspace without asking.\n\ny  attach\nany other key  cancel"
+            ),
+        ),
+        Dialog::Recreate(name) => (
+            " recreate ",
+            format!(
+                "Recreate the containers of '{name}'? This ends its sessions and stops it. The workspace and the home volume with the login are kept.\n\ny  recreate\nany other key  cancel"
+            ),
+        ),
+        Dialog::Remove { name, typed } => (
+            " remove ",
+            format!(
+                "Remove '{name}'? This deletes its home volume with the login and the agent's history, and its configuration. The workspace is kept.\n\nType the name to confirm: {typed}_\n\nEnter  remove\nEsc    cancel"
+            ),
         ),
         Dialog::Allow { instance, host } => (
             " allow a domain ",
@@ -265,7 +288,7 @@ mod tests {
             "10:00:00  ALLOWED  CONNECT api.anthropic.com:443  TCP_TUNNEL 200",
             "10:00:00  DENIED   CONNECT example.com:443  TCP_DENIED 403",
             "$ paddock start api",
-            "? help",
+            "? all keys",
         ] {
             assert!(s.contains(want), "{want}");
         }
@@ -275,6 +298,15 @@ mod tests {
         assert!(
             s.contains("y  example.com ") && s.contains("w  .example.com (with all subdomains)")
         );
+    }
+
+    #[test]
+    fn typed_name() {
+        let mut a = app();
+        press(&mut a, "D");
+        press(&mut a, "ap");
+        let s = screen(&mut a, 90, 20);
+        assert!(s.contains("to confirm: ap_") && s.contains("Esc    cancel"), "{s}");
     }
 
     #[test]
@@ -306,7 +338,7 @@ mod tests {
     #[test]
     fn small_screens_and_all_dialogs() {
         for (w, h) in [(1, 1), (10, 5), (40, 10), (200, 60)] {
-            for keys in ["", "?", "m", "x", "a"] {
+            for keys in ["", "?", "m", "x", "a", "Y", "r", "D"] {
                 let mut a = app();
                 a.add_access(access("CONNECT example.com 443 TCP_DENIED 403"));
                 press(&mut a, keys);

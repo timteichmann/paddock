@@ -24,6 +24,8 @@ pub struct Row {
     pub proxy: String,
     /// Domains the instance may reach, from all sources.
     pub allowlist: Vec<String>,
+    /// What `attach --yolo` adds to the tool's command; empty if it has none.
+    pub yolo_args: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +40,13 @@ pub enum Dialog {
     /// All messages, scrolled up by this many lines.
     Messages(u16),
     Stop(String),
+    Yolo(String),
+    Recreate(String),
+    /// Removing an instance needs its name typed.
+    Remove {
+        name: String,
+        typed: String,
+    },
     Allow {
         instance: String,
         host: String,
@@ -47,7 +56,9 @@ pub enum Dialog {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Quit,
-    Attach(String),
+    /// Run paddock with these arguments (attach or shell, instance, ...) on
+    /// the terminal.
+    Session(Vec<String>),
     /// Run paddock with these arguments in the background.
     Run(Vec<String>),
 }
@@ -178,9 +189,14 @@ impl App {
             return (k.code == KeyCode::Char('c')).then_some(Action::Quit);
         }
         if let Some(d) = self.dialog.take() {
-            return self.dialog_key(d, k.code);
+            self.dialog_key(d, k.code)
+        } else {
+            self.main_key(k.code)
         }
-        match k.code {
+    }
+
+    fn main_key(&mut self, key: KeyCode) -> Option<Action> {
+        match key {
             KeyCode::Char('q') if self.busy.is_some() => self.quitting = true,
             KeyCode::Char('q') => return Some(Action::Quit),
             KeyCode::Char('?') => self.dialog = Some(Dialog::Help),
@@ -200,7 +216,24 @@ impl App {
             KeyCode::End => self.move_by(isize::MAX),
             KeyCode::Char('d') => self.denied_only = !self.denied_only,
             KeyCode::Char('a') => self.ask_allow(),
-            KeyCode::Enter => return self.name().map(Action::Attach),
+            KeyCode::Enter => return self.session("attach"),
+            KeyCode::Char('b') => return self.session("shell"),
+            KeyCode::Char('Y') => {
+                if self.row()?.yolo_args.is_empty() {
+                    let m = format!("tool '{}' has no --yolo mode", self.row()?.summary.tool);
+                    self.message(m);
+                } else {
+                    self.dialog = self.name().map(Dialog::Yolo);
+                }
+            }
+            KeyCode::Char('c') => {
+                let name = self.name()?;
+                return self.run(&["check", &name]);
+            }
+            KeyCode::Char('r') => self.dialog = self.name().map(Dialog::Recreate),
+            KeyCode::Char('D') => {
+                self.dialog = self.name().map(|name| Dialog::Remove { name, typed: String::new() });
+            }
             KeyCode::Char('s') => {
                 let name = self.name()?;
                 return self.run(&["start", &name]);
@@ -213,6 +246,11 @@ impl App {
 
     fn name(&self) -> Option<String> {
         self.row().map(|r| r.summary.name.clone())
+    }
+
+    /// `paddock COMMAND <selected instance>`, on the terminal.
+    fn session(&self, command: &str) -> Option<Action> {
+        Some(Action::Session(vec![command.into(), self.name()?]))
     }
 
     fn move_by(&mut self, by: isize) {
@@ -239,6 +277,19 @@ impl App {
             (Dialog::Allow { instance, host }, KeyCode::Char('w')) => {
                 return self.run(&["domains", &instance, "add", &format!(".{host}")]);
             }
+            (Dialog::Recreate(name), KeyCode::Char('y')) => return self.run(&["recreate", &name]),
+            // The dialog names the instance; the selection can have changed.
+            (Dialog::Yolo(name), KeyCode::Char('y')) => {
+                return Some(Action::Session(vec!["attach".into(), name, "--yolo".into()]));
+            }
+            (Dialog::Remove { name, mut typed }, key) => match key {
+                KeyCode::Enter if typed == name => return self.run(&["rm", &name, "--force"]),
+                _ => {
+                    if edit(&mut typed, key) {
+                        self.dialog = Some(Dialog::Remove { name, typed });
+                    }
+                }
+            },
             // Any other key closes the dialog.
             _ => {}
         }
@@ -296,6 +347,17 @@ impl App {
     }
 }
 
+/// Types `key` into a text field. False if it closes the dialog.
+fn edit(text: &mut String, key: KeyCode) -> bool {
+    match key {
+        KeyCode::Char(c) if text.len() < 300 => text.push(c),
+        KeyCode::Backspace => drop(text.pop()),
+        KeyCode::Esc => return false,
+        _ => {}
+    }
+    true
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -312,6 +374,7 @@ pub mod tests {
             },
             proxy: state.into(),
             allowlist: allowlist.iter().map(|s| s.to_string()).collect(),
+            yolo_args: "--dangerous".into(),
         }
     }
 
@@ -345,12 +408,47 @@ pub mod tests {
         Some(Action::Run(args.iter().map(|s| s.to_string()).collect()))
     }
 
+    fn session(args: &[&str]) -> Option<Action> {
+        Some(Action::Session(args.iter().map(|s| s.to_string()).collect()))
+    }
+
+    #[test]
+    fn sessions() {
+        let mut a = app();
+        assert_eq!(press(&mut a, "b"), session(&["shell", "api"]));
+        assert_eq!(press(&mut a, "Y"), None);
+        assert_eq!(press(&mut a, "n"), None);
+        assert_eq!(press(&mut a, "Yy"), session(&["attach", "api", "--yolo"]));
+        a.rows[0].yolo_args.clear();
+        press(&mut a, "Y");
+        assert_eq!(a.dialog, None);
+        assert!(a.messages[0].contains("no --yolo"));
+    }
+
+    #[test]
+    fn remove_needs_the_name() {
+        let mut a = app();
+        assert_eq!(press(&mut a, "Dy\n"), None);
+        assert_eq!(press(&mut a, "\n"), None);
+        a.key(KeyCode::Backspace.into());
+        // The dialog keeps its instance when that is gone from the list.
+        press(&mut a, "ap");
+        a.set_rows(vec![row("web", "created", &[])]);
+        assert_eq!(press(&mut a, "i\n"), run(&["rm", "api", "--force"]));
+        a.busy = None;
+        press(&mut a, "Dweb");
+        a.key(KeyCode::Esc.into());
+        assert_eq!((a.dialog.clone(), press(&mut a, "ry")), (None, run(&["recreate", "web"])));
+        a.busy = None;
+        assert_eq!(press(&mut a, "c"), run(&["check", "web"]));
+    }
+
     #[test]
     fn selection_follows_the_instance() {
         let mut a = app();
-        assert_eq!(press(&mut a, "\n"), Some(Action::Attach("api".into())));
+        assert_eq!(press(&mut a, "\n"), session(&["attach", "api"]));
         press(&mut a, "vvv");
-        assert_eq!(press(&mut a, "\n"), Some(Action::Attach("web".into())));
+        assert_eq!(press(&mut a, "\n"), session(&["attach", "web"]));
         a.set_rows(vec![
             row("a", "running", &[]),
             row("b", "running", &[]),

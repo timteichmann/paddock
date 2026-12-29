@@ -44,6 +44,7 @@ fn rows(ctx: &Ctx) -> Vec<Row> {
                 .into_iter()
                 .flat_map(|s| inst.domains_from(s).unwrap_or_default())
                 .collect(),
+            yolo_args: inst.load_tool().map(|t| t.yolo_args).unwrap_or_default(),
         });
     }
     rows
