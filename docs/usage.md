@@ -35,6 +35,7 @@ lower one follows the proxy log of the selected instance.
 | `Tab`, `Up`/`Down` or `k`/`j` | switch between the panes, select |
 | `Enter`, `Y`, `b` | attach, attach with `--yolo`, open a shell. In the log, `Enter` shows the details of the selected request instead |
 | `s`, `x`, `r` | start, stop, recreate |
+| `y` | copy the workspace of the instance, or the selected host, domain or name in the lower pane. The terminal has to support OSC 52 |
 | `T` | the tools with their built and latest versions: `b` builds or updates the images of one, `v` builds a version you type, `p` removes old images |
 | `X` | stop all instances |
 | `R` | recreate all instances that need it, see `RECREATE` |

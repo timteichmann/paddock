@@ -118,6 +118,19 @@ fn capture_mouse(on: bool) -> Res<()> {
     Ok(execute!(stdout(), Print(codes))?)
 }
 
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::new();
+    for three in bytes.chunks(3) {
+        let n = (0..3).fold(0, |n, i| n << 8 | usize::from(*three.get(i).unwrap_or(&0)));
+        for i in 0..4 {
+            let digit = DIGITS[n >> (18 - 6 * i) & 63];
+            text.push(if i <= three.len() { digit as char } else { '=' });
+        }
+    }
+    text
+}
+
 fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>, mouse: bool) -> Res<()> {
     if mouse {
         capture_mouse(true)?;
@@ -193,6 +206,10 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>, mouse: bool) -> Res<
         };
         match action {
             Some(Action::Quit) => return Ok(()),
+            Some(Action::Copy(text)) => {
+                // OSC 52: works over SSH too, and needs no clipboard program.
+                execute!(stdout(), Print(format!("\x1b]52;c;{}\x07", base64(text.as_bytes()))))?;
+            }
             Some(Action::LookUp(tools)) => worker::look_up(&ctx, tools, &tx),
             Some(Action::Session(args)) => {
                 // Followed again with the next list of instances.
@@ -241,4 +258,14 @@ fn session(terminal: &mut DefaultTerminal, args: &[String]) -> Res<()> {
     // for the cursor position and fails if it does not answer in time.
     *terminal = Terminal::new(CrosstermBackend::new(stdout()))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn base64() {
+        let encoded =
+            ["", "f", "fo", "foo", "foob", "\u{ff}?>"].map(|s| super::base64(s.as_bytes()));
+        assert_eq!(encoded, ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "w78/Pg=="]);
+    }
 }

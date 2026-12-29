@@ -7,7 +7,7 @@ directory with its own $HOME.
 
   tests/tui.py
 """
-import fcntl, os, pty, re, select, signal, struct, subprocess, sys, tempfile, termios, time
+import base64, fcntl, os, pty, re, select, signal, struct, subprocess, sys, tempfile, termios, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -143,6 +143,9 @@ done
     check("... and y starts it", t.shows("is running") and "start pd-a-agent" in calls(), t.out)
     check("... and the state changes", t.shows("running"), t.out)
     t.shows("blocked.org")
+    t.keys("y")
+    path = base64.b64encode(str(r / "ws").encode())
+    check("y copies the workspace", t.until(lambda: b"\x1b]52;c;" + path + b"\x07" in t.out), t.out)
     t.keys("i")
     check("i shows what the instance uses", t.shows("312.5MB / 4.295GB"), t.out)
     t.keys("i")

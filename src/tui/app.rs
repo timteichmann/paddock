@@ -234,6 +234,8 @@ pub enum Action {
     /// Run paddock with these arguments (attach or shell, instance, ...) on
     /// the terminal.
     Session(Vec<String>),
+    /// Put this on the clipboard.
+    Copy(String),
     /// Look up the latest versions of these tools.
     LookUp(Vec<String>),
     /// Run paddock with these arguments in the background.
@@ -667,6 +669,8 @@ impl App {
         }
         if let Some(d) = self.dialog.take() {
             self.dialog_key(d, k.code)
+        } else if k.code == KeyCode::Char('y') {
+            self.copy()
         } else if k.code == KeyCode::Char('T') {
             self.open_tools()
         } else {
@@ -1054,6 +1058,26 @@ impl App {
             self.dialog = Some(Dialog::Create);
         }
         None
+    }
+
+    /// Copies the selected line's host or name, or the instance's workspace.
+    fn copy(&mut self) -> Option<Action> {
+        let row = self.row()?;
+        let i = self.pane_state.selected();
+        let text = match (self.focus, self.pane) {
+            (Focus::Instances, _) => {
+                let ws = &row.summary.workspace;
+                ws.strip_prefix('~').map_or(ws.clone(), |rest| format!("{}{rest}", self.place.home))
+            }
+            (_, Pane::Log) => self.shown().get(self.log_position()?)?.1.host.clone(),
+            (_, Pane::Blocked) => self.blocked().get(i?)?.host.clone(),
+            (_, Pane::Allowlist) => row.allowlist.get(i?)?.1.clone(),
+            (_, Pane::Packages) => row.packages.get(i?)?.clone(),
+            (_, Pane::Settings) => row.settings.get(i?)?.name.clone(),
+            (_, Pane::Details) => self.details().get(i?)?.1.clone(),
+        };
+        self.message(format!("copied {text} (if the terminal supports it)"));
+        Some(Action::Copy(text))
     }
 
     /// Shows the tools. Looks up their latest versions, unless that is done.
@@ -1785,6 +1809,24 @@ pub mod tests {
         assert_eq!(press(&mut a, "by"), run(&["build", "sh", "--version=1.0.0"]));
         a.busy = None;
         assert_eq!(press(&mut a, "Tpy"), run(&["prune"]));
+    }
+
+    #[test]
+    fn copy() {
+        let mut a = app();
+        a.place.home = "/home/u".into();
+        a.rows[0].summary.workspace = "~/src/api".into();
+        let copied = |s: &str| Some(Action::Copy(s.into()));
+        assert_eq!(press(&mut a, "y"), copied("/home/u/src/api"));
+        assert_eq!(press(&mut a, "\ty"), None);
+        a.add_access("api", access("CONNECT x.org 443 TCP_DENIED 403"));
+        assert_eq!(press(&mut a, "y"), copied("x.org"));
+        for (pane, want) in
+            [("h", "x.org"), ("l", ".ok.org"), ("p", "jq"), ("t", "one"), ("iv", "claude")]
+        {
+            press(&mut a, pane);
+            assert_eq!(press(&mut a, "y"), copied(want));
+        }
     }
 
     #[test]

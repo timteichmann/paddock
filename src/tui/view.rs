@@ -19,7 +19,7 @@ use crate::proxy::Access;
 const HELP: &str = "\
 Tab          switch between the instances and the pane below
 Up/Down j/k  select; also PgUp, PgDn, Home, End
-/  filter the instances    o  sort them by name, state or denied
+/  filter    o  sort the instances    y  copy the workspace or host
 Enter  attach: run the tool in the instance
 Y  attach with --yolo: the tool does not ask
 b  shell     c  check the workspace before using git on the host
