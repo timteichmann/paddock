@@ -353,6 +353,13 @@ def split(tmp):
         check("... but set it", re.search(rb"\]52;[a-z]*;aGVsbG8=", out), out)
     t.keys("\x1b[17~")
     check("F6 goes to the host", panes(["agent", "host*"]), t.out)
+    # As the agent can with OSC 52. By the middle button, the menu of the right one,
+    # and F12 ].
+    tmux("set-buffer", f"touch {r}/pasted\n")
+    for keys in "\x1b[<1;150;10M\x1b[<1;150;10m\n", "\x1b[<2;150;10M", "p\x1b[<2;150;10m\n", "\x1b[24~]\n":
+        t.keys(keys)
+        t.until(lambda: False, 0.4)
+    check("tmux's buffer cannot be pasted there", not (r / "pasted").exists(), t.out)
     t.keys("pwd; echo host-$((40+2))\n")
     check("... which runs commands", t.shows("host-42"), t.out)
     check("... in the workspace", t.shows(str(r / "ws")), t.out)

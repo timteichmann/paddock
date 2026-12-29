@@ -98,6 +98,9 @@ off. `paddock attach` never uses them.
 - With the mouse on, hold `Shift` to mark text as the terminal does. Copying in Claude Code
   itself needs a tmux that has the option `get-clipboard`; with an older one, the agent
   cannot set the clipboard.
+- Paste with the terminal (`Ctrl-Shift-V`, or the middle button while you hold `Shift`).
+  tmux's own ways to paste and its menu on the right button are off: the agent can fill
+  tmux's buffer, and a line end in it could run a command in the host's shell.
 - Relative entries of `PATH`, such as `.`, are left out there, as the agent could put
   programs into the workspace.
 - paddock's tmux is separate from yours and ignores `~/.tmux.conf`. To change it, copy
