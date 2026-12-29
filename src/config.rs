@@ -191,7 +191,7 @@ impl Ctx {
         if !matches!(self.cfg("relabel"), "" | "z" | "Z") {
             die!("config: relabel must be empty, 'z' or 'Z'");
         }
-        for k in ["stop_on_exit", "mascot"] {
+        for k in ["stop_on_exit", "mascot", "mouse"] {
             if !matches!(self.cfg(k), "yes" | "no") {
                 die!("config: {k} must be 'yes' or 'no'");
             }

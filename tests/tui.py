@@ -128,11 +128,13 @@ done
     check("shows the instance", t.shows("created"), t.out)
     check("shows its size", t.shows("2.4 GB"), t.out)
     check("shows the log", t.shows("blocked.org"), t.out)
+    first = t.out
     check("shows the horse", "▀" in t.out.decode(errors="replace"), t.out)
     t.out = b""
     check("... asleep, as the instance is stopped", t.shows("zzz"), t.out)
-    t.keys("s")
-    check("s asks", t.shows("keeps running until") and "start pd-a-agent" not in calls(), t.out)
+    check("asks for the mouse", b"\x1b[?1000h" in first, first[:200])
+    t.keys("\x1b[<0;16;30M\x1b[<0;16;30m")  # a click on "s start" in the last line
+    check("a click on a key asks", t.shows("keeps running until") and "start pd-a-agent" not in calls(), t.out)
     t.keys("y")
     check("... and y starts it", t.shows("is running") and "start pd-a-agent" in calls(), t.out)
     check("... and the state changes", t.shows("running"), t.out)
@@ -149,6 +151,7 @@ done
     time.sleep(0.3)
     t.keys("\ry")
     check("Enter attaches", t.until(lambda: "\nsession\n" in calls()), t.out)
+    check("... without the mouse", t.out.rfind(b"\x1b[?1000l") > t.out.rfind(b"\x1b[?1000h"), t.out)
     t.keys("one two\n")
     check("the session gets the terminal", t.shows("<one two>"), t.out)
     t.keys("\x03")
@@ -210,7 +213,7 @@ done
     time.sleep(0.3)
     t.keys("qy")
     check("q quits", t.ends() == 0, t.out)
-    check("... and restores the terminal", b"\x1b[?1049l" in t.out, t.out)
+    check("... and restores the terminal", b"\x1b[?1049l" in t.out and b"\x1b[?1000l" in t.out, t.out)
 
     t = Tui(env)
     # Not the first line: letters shared with "loading ..." are not drawn again.
@@ -218,7 +221,8 @@ done
     t.keys("n")
     check("n asks for a new instance", t.shows("< sh >"), t.out)
     t.keys("\x7f" * 40 + "new\r" + "\x7f" * 200 + "~/new ws\rb.org\r\r\r")
-    check("... and shows what it does", t.shows("domains: b.org"), t.out)
+    # Of the rest, letters shared with the form are not drawn again.
+    check("... and shows what it does", t.shows("yes, create it"), t.out)
     t.keys("y")
     check("... and creates it", t.until(lambda: (cfg / "instances/new/workspace").exists())
           and (cfg / "instances/new/workspace").read_text() == f"{r}/home/new ws\n", t.out)

@@ -4,12 +4,13 @@
 //! Drawing the TUI.
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::crossterm::event::KeyCode;
+use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Cell, Clear, List, ListItem, Paragraph, Row, Table, Wrap};
 
-use super::app::{App, Dialog, Focus, Pane};
+use super::app::{App, Dialog, Focus, Pane, Target};
 use super::form::LABELS;
 use super::mascot;
 use crate::config::Summary;
@@ -31,16 +32,28 @@ l p t        allowlist, packages, settings of the tool; Esc for the log
 In the log:
 a            allow the host of the selected denied request
              (of the last one if none is selected)
-d            show denied requests only
-End          follow the log again
+d  denied requests only        End  follow the log again
 
-m            all messages
-q            quit; instances keep running
+m  messages  q  quit; instances keep running
+Mouse        click selects, answers or presses a key of the last line;
+             hold Shift to mark text
 
 Actions ask first: y or n, or Up/Down and Enter. Esc is no.";
 
 /// Shown below the mascot.
 const VERSION: &str = concat!("paddock ", env!("CARGO_PKG_VERSION"));
+
+/// The keys in the last line, which can be clicked.
+const KEYS: [(KeyCode, &str); 8] = [
+    (KeyCode::Enter, "Enter attach"),
+    (KeyCode::Char('s'), "s start"),
+    (KeyCode::Char('x'), "x stop"),
+    (KeyCode::Char('a'), "a allow"),
+    (KeyCode::Char('l'), "l allowlist"),
+    (KeyCode::Char('n'), "n new"),
+    (KeyCode::Char('?'), "? keys"),
+    (KeyCode::Char('q'), "q quit"),
+];
 
 const WELCOME: &str = "\
 No instances yet. An instance runs a coding agent in its own container: it sees
@@ -81,6 +94,7 @@ fn message_line(m: &str) -> Line<'static> {
 pub fn draw(f: &mut Frame, app: &mut App) {
     // Borders and header around the rows, at most 40% of the screen.
     let table = (app.rows.len() as u16 + 3).clamp(4, (f.area().height * 2 / 5).max(4));
+    app.targets.clear();
     let welcome = app.loaded && app.rows.is_empty();
     // The mascot stands next to the instances, if there is room for both.
     let screen = f.area();
@@ -120,6 +134,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             log,
         );
     } else {
+        app.targets.push((top, Target::Pane(Focus::Instances)));
+        app.targets.push((log, Target::Pane(Focus::Lower)));
         instances(f, app, top);
         if app.pane == Pane::Log { proxy_log(f, app, log) } else { pane(f, app, log) }
     }
@@ -127,8 +143,18 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         message_pane(f, app, bottom);
     }
     status(f, app, keys);
-    if let Some(d) = &app.dialog {
-        dialog(f, app, d);
+    if let Some(d) = app.dialog.take() {
+        app.targets.clear();
+        dialog(f, app, &d);
+        app.dialog = Some(d);
+    }
+}
+
+/// Makes the lines of a list in `area` clickable: `len` entries, of which the
+/// one at `offset` is the first that is shown.
+fn entries(app: &mut App, area: Rect, offset: usize, len: usize, target: fn(usize) -> Target) {
+    for (row, i) in area.rows().zip(offset..len) {
+        app.targets.push((row, target(i)));
     }
 }
 
@@ -186,6 +212,10 @@ fn instances(f: &mut Frame, app: &mut App, area: Rect) {
         .column_spacing(2)
         .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED));
     f.render_stateful_widget(table, area, &mut app.table);
+    // Without the borders and the header.
+    let inside = area.inner(Margin::new(1, 1));
+    let below = Rect { y: inside.y + 1, height: inside.height.saturating_sub(1), ..inside };
+    entries(app, below, app.table.offset(), app.rows.len(), Target::Instance);
 }
 
 fn access_line(a: &Access) -> Line<'_> {
@@ -226,7 +256,9 @@ fn proxy_log(f: &mut Frame, app: &mut App, area: Rect) {
         list = list.highlight_style(Style::new().add_modifier(Modifier::REVERSED));
     }
     f.render_stateful_widget(list, area, &mut state);
+    let (offset, len) = (state.offset(), shown.len());
     app.list = state;
+    entries(app, area.inner(Margin::new(1, 1)), offset, len, Target::Entry);
 }
 
 /// The allowlist, packages or settings of the selected instance.
@@ -259,9 +291,11 @@ fn pane(f: &mut Frame, app: &mut App, area: Rect) {
         f.render_widget(Paragraph::new(format!("no {what}")).dim().block(b), area);
         return;
     }
+    let len = items.len();
     let list =
         List::new(items).block(b).highlight_style(Style::new().add_modifier(Modifier::REVERSED));
     f.render_stateful_widget(list, area, &mut app.pane_state);
+    entries(app, area.inner(Margin::new(1, 1)), app.pane_state.offset(), len, Target::Entry);
 }
 
 /// The end of the messages, wrapped, scrolled up by `up` lines.
@@ -300,13 +334,18 @@ fn message_pane(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(message_text(app, area, 0).block(block(" messages ".into(), false)), area);
 }
 
-fn status(f: &mut Frame, app: &App, area: Rect) {
+fn status(f: &mut Frame, app: &mut App, area: Rect) {
     let line = match &app.busy {
         Some(b) if app.quitting => Line::from(format!("quitting when '{b}' is done")).yellow(),
         Some(b) => Line::from(format!("running '{b}' ...")).yellow(),
         None => {
-            Line::from("Enter attach  s start  x stop  a allow  l allowlist  n new  ? keys  q quit")
-                .dim()
+            let mut x = area.x;
+            for (key, text) in KEYS {
+                let place = Rect { x, width: text.len() as u16, ..area }.intersection(area);
+                app.targets.push((place, Target::Key(key)));
+                x += text.len() as u16 + 2;
+            }
+            Line::from(KEYS.map(|(_, text)| text).join("  ")).dim()
         }
     };
     f.render_widget(line, area);
@@ -316,7 +355,7 @@ fn plain(text: &str) -> Vec<Line<'static>> {
     text.split('\n').map(|l| Line::from(l.to_string())).collect()
 }
 
-fn dialog(f: &mut Frame, app: &App, d: &Dialog) {
+fn dialog(f: &mut Frame, app: &mut App, d: &Dialog) {
     let screen = f.area();
     let (title, lines): (String, Vec<Line>) = match d {
         Dialog::Messages(up) => {
@@ -339,7 +378,7 @@ fn dialog(f: &mut Frame, app: &App, d: &Dialog) {
             let last = form.focus + 1 == LABELS.len();
             let enter = if last { "create" } else { "next" };
             let (hint, error) = (form.hint(&app.tools), &form.error);
-            let keys = format!("Enter  {enter}     Up/Down  other field     Esc  close");
+            let keys = format!("Up/Down  other field\nEnter  {enter}\nEsc    close");
             (" new instance ".into(), plain(&format!("{text}\n{hint}\n{error}\n{keys}")))
         }
         Dialog::Help => (" keys ".into(), plain(HELP)),
@@ -386,6 +425,24 @@ fn dialog(f: &mut Frame, app: &App, d: &Dialog) {
     let area =
         Rect { x: (screen.width - width) / 2, y: (screen.height - height) / 2, width, height };
     f.render_widget(Clear, area);
+    let inside = area.inner(Margin::new(1, 1));
+    let mut y = inside.y;
+    for (i, text) in texts.iter().enumerate() {
+        let height = wrapped_lines([text.as_str()].into_iter(), inside.width) as u16;
+        let target = match d {
+            // The answers are the last lines.
+            Dialog::Ask(q) => i.checked_sub(texts.len() - q.choices.len() - 1).map(Target::Answer),
+            Dialog::Create if i < LABELS.len() => Some(Target::Field(i)),
+            Dialog::Help => None,
+            _ if text.starts_with("Enter  ") => Some(Target::Key(KeyCode::Enter)),
+            _ if text.starts_with("Esc  ") => Some(Target::Key(KeyCode::Esc)),
+            _ => None,
+        };
+        if let Some(t) = target {
+            app.targets.push((Rect { y, height, ..inside }.intersection(inside), t));
+        }
+        y = y.saturating_add(height);
+    }
     let p = Paragraph::new(lines).wrap(Wrap { trim: false });
     f.render_widget(p.block(block(title, true)), area);
 }
@@ -396,8 +453,9 @@ mod tests {
 
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
-    use ratatui::crossterm::event::KeyCode;
+    use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
+    use super::super::app::Action;
     use super::super::app::tests::{access, app, press};
     use super::super::form::Tool;
     use super::*;
@@ -437,6 +495,79 @@ mod tests {
                 && s.contains("w  yes, .example.com (with all")
                 && s.contains("n  no")
         );
+    }
+
+    /// Draws the screen and clicks on `text`, or turns the wheel there.
+    fn mouse(app: &mut App, kind: MouseEventKind, text: &str) -> Option<Action> {
+        let s = screen(app, 90, 30);
+        let find = |(y, l): (usize, &str)| Some((l[..l.find(text)?].chars().count(), y));
+        let (x, y) = s.lines().enumerate().find_map(find).unwrap_or_else(|| panic!("{text}: {s}"));
+        let modifiers = KeyModifiers::NONE;
+        app.mouse(MouseEvent { kind, column: x as u16, row: y as u16, modifiers })
+    }
+
+    #[test]
+    fn mouse_clicks() {
+        let click =
+            |a: &mut App, text: &str| mouse(a, MouseEventKind::Down(MouseButton::Left), text);
+        let run = |args: &[&str]| Some(Action::Run(args.iter().map(|s| s.to_string()).collect()));
+        let mut a = app();
+        for i in 0..50 {
+            a.add_access(access(&format!("CONNECT h{i}.org 443 TCP_DENIED 403")));
+        }
+        click(&mut a, "web ");
+        assert_eq!(a.table.selected(), Some(1));
+        click(&mut a, "api ");
+        assert_eq!(a.table.selected(), Some(0));
+        // The log is scrolled to its end.
+        click(&mut a, "h45.org");
+        assert_eq!((a.log_position(), a.focus), (Some(45), Focus::Lower));
+        mouse(&mut a, MouseEventKind::ScrollUp, "h45.org");
+        assert_eq!(a.log_position(), Some(42));
+        mouse(&mut a, MouseEventKind::ScrollDown, "api ");
+        assert_eq!((a.table.selected(), a.focus), (Some(1), Focus::Instances));
+        click(&mut a, "api ");
+        click(&mut a, "h43.org");
+        click(&mut a, "a allow");
+        // Only the answers can be clicked now, not what is around them.
+        assert_eq!((click(&mut a, "Let 'api'"), click(&mut a, "web ")), (None, None));
+        assert!(a.dialog.is_some() && a.table.selected() == Some(0));
+        assert_eq!(click(&mut a, "w  yes"), run(&["domains", "api", "add", ".h43.org"]));
+        a.busy = None;
+        click(&mut a, "x stop");
+        assert_eq!((click(&mut a, "n  no"), a.dialog.clone()), (None, None));
+        click(&mut a, "x stop");
+        assert_eq!(click(&mut a, "y  yes"), run(&["stop", "api"]));
+        a.busy = None;
+        press(&mut a, "p");
+        click(&mut a, "tree");
+        assert_eq!(press(&mut a, "-y"), run(&["packages", "api", "rm", "tree"]));
+        a.busy = None;
+        press(&mut a, "a");
+        click(&mut a, "Esc    cancel");
+        assert_eq!(a.dialog, None);
+        a.tools = vec![Tool { name: "claude".into(), settings: vec![] }];
+        click(&mut a, "n new");
+        click(&mut a, "Workspace");
+        press(&mut a, "/w");
+        assert_eq!(a.form.as_ref().unwrap().fields[2], "/w");
+        click(&mut a, "Esc    close");
+        click(&mut a, "? keys");
+        click(&mut a, "Tab  ");
+        assert_eq!(a.dialog, None);
+    }
+
+    #[test]
+    fn long_answers_can_be_clicked() {
+        let mut a = app();
+        let host = format!("{}.org", ["a".repeat(60), "b".repeat(60)].join("."));
+        a.add_access(access(&format!("CONNECT {host} 443 TCP_DENIED 403")));
+        press(&mut a, "a");
+        let click = MouseEventKind::Down(MouseButton::Left);
+        assert_eq!((mouse(&mut a, click, "n  no"), a.dialog.clone()), (None, None));
+        press(&mut a, "a");
+        let want = ["domains", "api", "add", &format!(".{host}")].map(String::from);
+        assert_eq!(mouse(&mut a, click, "w  yes"), Some(Action::Run(want.into())));
     }
 
     #[test]

@@ -7,7 +7,10 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::layout::{Position, Rect};
 use ratatui::widgets::{ListState, TableState};
 
 use super::form::{Form, Outcome, Place, Tool};
@@ -112,6 +115,22 @@ pub enum Action {
     Run(Vec<String>),
 }
 
+/// What is at some place of the screen, for the mouse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Pane(Focus),
+    /// An instance, by its row.
+    Instance(usize),
+    /// A line of the pane below, by its index in the list or in the log.
+    Entry(usize),
+    /// An answer of a question; the one after the last is no.
+    Answer(usize),
+    /// A field of the form.
+    Field(usize),
+    /// Text that stands for a key.
+    Key(KeyCode),
+}
+
 pub struct App {
     pub rows: Vec<Row>,
     /// Bytes each instance takes on disk, as far as known.
@@ -139,6 +158,8 @@ pub struct App {
     /// None if it is turned off.
     pub mascot: Option<Mascot>,
     pub pose: Option<Pose>,
+    /// Set by drawing; later ones are on top.
+    pub targets: Vec<(Rect, Target)>,
     log: VecDeque<(u64, Access)>,
     next_entry: u64,
     /// Selected request; None follows the end of the log.
@@ -171,6 +192,7 @@ impl App {
             list: ListState::default(),
             mascot: None,
             pose: None,
+            targets: Vec::new(),
             log: VecDeque::new(),
             next_entry: 0,
             cursor: None,
@@ -307,6 +329,70 @@ impl App {
             self.main_key(k.code);
             None
         }
+    }
+
+    /// A click selects what it hits, or answers a question. The wheel scrolls.
+    pub fn mouse(&mut self, m: MouseEvent) -> Option<Action> {
+        let at = Position::new(m.column, m.row);
+        let target = self.targets.iter().rev().find(|(r, _)| r.contains(at)).map(|(_, t)| *t);
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left) => self.click(target),
+            MouseEventKind::ScrollUp => self.scroll(at, -1),
+            MouseEventKind::ScrollDown => self.scroll(at, 1),
+            _ => None,
+        }
+    }
+
+    fn click(&mut self, target: Option<Target>) -> Option<Action> {
+        match target {
+            Some(Target::Key(k)) => return self.key(k.into()),
+            Some(Target::Answer(i)) => match self.dialog.take() {
+                Some(Dialog::Ask(q)) => return self.answer(q, i),
+                d => self.dialog = d,
+            },
+            Some(Target::Field(i)) => self.form.iter_mut().for_each(|f| f.focus = i),
+            // These close with any key, so with any click too.
+            _ if matches!(self.dialog, Some(Dialog::Help | Dialog::Messages(_))) => {
+                self.dialog = None;
+            }
+            _ if self.dialog.is_some() => {}
+            Some(Target::Pane(f)) => self.focus = f,
+            Some(Target::Instance(i)) => {
+                self.focus = Focus::Instances;
+                self.select(i);
+            }
+            Some(Target::Entry(i)) => {
+                self.focus = Focus::Lower;
+                if self.pane == Pane::Log {
+                    self.cursor = self.shown().get(i).map(|(n, _)| *n);
+                } else {
+                    self.pane_state.select(Some(i));
+                    self.sync_pane(0);
+                }
+            }
+            None => {}
+        }
+        None
+    }
+
+    fn scroll(&mut self, at: Position, by: isize) -> Option<Action> {
+        match self.dialog {
+            Some(Dialog::Messages(_)) => {
+                let key = if by < 0 { KeyCode::Up } else { KeyCode::Down };
+                return self.key(key.into());
+            }
+            Some(_) => return None,
+            None => {}
+        }
+        let pane = self.targets.iter().find_map(|(r, t)| match t {
+            Target::Pane(f) if r.contains(at) => Some(*f),
+            _ => None,
+        });
+        if let Some(f) = pane {
+            self.focus = f;
+            self.move_by(if f == Focus::Lower { 3 * by } else { by });
+        }
+        None
     }
 
     fn main_key(&mut self, key: KeyCode) {

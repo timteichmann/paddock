@@ -179,6 +179,11 @@ So that a key pressed by accident does nothing, all actions ask first: `y` is ye
 or `Esc` is no. Or select the answer with `Up`/`Down` (`k`/`j`) and press `Enter`; at
 first, no is selected. Other keys do nothing. `Ctrl-C` quits at once.
 
+With the mouse, a click selects an instance or a line, answers a question or presses
+one of the keys in the last line, and the wheel scrolls. To mark text, most terminals
+want `Shift` held meanwhile. `mouse=no` in `~/.config/paddock/config` leaves the mouse
+to the terminal. Sessions get the terminal without the TUI's mouse mode.
+
 `SIZE` is what the instance takes on disk: its image, what the containers wrote and
 the home volume. It is counted once a minute. Instances of the same tool version share
 their image, so together they take less than the sum.
@@ -271,7 +276,7 @@ source.
 `config` settings (empty value disables a limit): `agent_memory=4g`,
 `agent_cpus=8`, `agent_pids_limit=2048`, `proxy_memory=256m`, `proxy_cpus=0.5`,
 `proxy_pids_limit=256`, `relabel=` (`z`/`Z` on SELinux hosts),
-`stop_on_exit=yes` (see [Stopping](#stopping)), `mascot=yes` (see [TUI](#tui)). Limit and `env` changes take effect
+`stop_on_exit=yes` (see [Stopping](#stopping)), `mascot=yes` and `mouse=yes` (see [TUI](#tui)). Limit and `env` changes take effect
 on `paddock recreate <name>`.
 
 ### Per-instance packages
