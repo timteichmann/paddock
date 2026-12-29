@@ -11,13 +11,17 @@ tests/tui.py                 # the TUI on a pseudo-terminal, against the same st
 tests/proxy.py               # the generated squid.conf in a real Squid; needs squid (with OpenSSL), openssl, curl
 tests/distro.sh              # install tests in fresh ubuntu and arch containers
 tests/distro.sh arch-pkg     # build, namcap, install and remove the Arch package
-tests/acceptance.sh          # full suite on this host, after `paddock build claude`
+tests/acceptance.sh          # real containers on this host, after `paddock build claude`
 ```
 
 Tests must not depend on time: no `sleep` and no "nothing came for 0.3 s". Wait for
 what shows that something happened, such as output, a line in a log or the end of a
 process, and to show that nothing happens, for the result of something later. Time
 limits are only there to end a test that would hang.
+
+Each thing is tested once, where that is cheapest: functions in the unit tests, what
+paddock decides, prints and passes to podman in `tests/scenarios.sh`, and only what needs
+the real Podman, kernel, network or images in `tests/acceptance.sh`.
 
 GitHub Actions (`.github/workflows/ci.yml`) runs all but the acceptance tests on
 pushes to `main` and pull requests; start the workflow by hand with `acceptance`
@@ -38,8 +42,8 @@ rootless Podman. Behind a proxy, pass
 passed through). `arch-pkg` copies the checkout, runs `makepkg` in
 `packaging/arch`, and installs, upgrades (after a test commit) and removes the package.
 
-`tests/acceptance.sh` creates `t1`/`t2` (workspaces `/tmp/pd-t1`, `/tmp/pd-t2`), runs spec tests 1–11
-plus extra checks, and cleans up. Overrides: `PD_TEST_DENIED` (domain toggled in
+`tests/acceptance.sh` creates `t1`/`t2`/`t3` (workspaces `/tmp/pd-t1` to `/tmp/pd-t3`) and
+cleans up. Overrides: `PD_TEST_DENIED` (domain toggled in
 test 5, default `example.com`), `PD_TEST_DOMAIN2` (default `example.org`),
 `PD_TEST_PUBLIC_DNS=0` (skip the nip.io private-IP check), `PD_TEST_KEEP=1`.
 
