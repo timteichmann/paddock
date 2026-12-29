@@ -23,6 +23,9 @@ $ paddock recreate a
 paddock: error: config: mouse must be 'yes' or 'no'
 -> 1
 $ paddock recreate a
+paddock: error: config: bell must be 'yes' or 'no'
+-> 1
+$ paddock recreate a
 paddock: error: config: agent_pids_limit must be a number or empty
 -> 1
 $ paddock recreate a

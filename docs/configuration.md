@@ -61,6 +61,7 @@ treats them as fatal.
 | `relabel` | empty | SELinux relabel flag for bind mounts: `Z`, or `z` if instances share a workspace |
 | `stop_on_exit` | `yes` | stop an instance with its last session, see [Sessions](usage.md#sessions) |
 | `mouse` | `yes` | use the mouse in the TUI |
+| `bell` | `no` | ring the terminal's bell in the TUI when a request is denied |
 | `mascot` | `yes` | show the horse in the TUI |
 
 Changed limits and `env` files take effect with `paddock recreate <name>`.

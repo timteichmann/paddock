@@ -172,6 +172,8 @@ pub struct App {
     pub pose: Option<Pose>,
     /// Set by drawing; later ones are on top.
     pub targets: Vec<(Rect, Target)>,
+    /// A request was denied just now, in any instance.
+    pub ring: bool,
     /// By the name of the instance.
     logs: HashMap<String, Log>,
     /// When the TUI was started, in seconds since the epoch.
@@ -207,6 +209,7 @@ impl App {
             mascot: None,
             pose: None,
             targets: Vec::new(),
+            ring: false,
             logs: HashMap::new(),
             started: 0,
             cursor: None,
@@ -325,10 +328,13 @@ impl App {
         let old_until = self.started;
         let log =
             self.logs.entry(name.into()).or_insert_with(|| Log { old_until, ..Log::default() });
-        if self.selected.as_deref() == Some(name) {
+        let selected = self.selected.as_deref() == Some(name);
+        if selected {
             self.mascot.iter_mut().for_each(|m| m.request(&a));
-        } else if a.denied && epoch(&a.time).is_some_and(|t| t > log.old_until) {
-            log.unseen += 1;
+        }
+        if a.denied && epoch(&a.time).is_some_and(|t| t > log.old_until) {
+            log.unseen += usize::from(!selected);
+            self.ring = true;
         }
         if log.entries.len() == MAX_LOG {
             log.entries.pop_front();
@@ -1094,8 +1100,9 @@ pub mod tests {
         a.started = epoch("2026-01-01T10:00:00+0000").unwrap();
         // Older than the TUI, or of the instance that is shown.
         denied(&mut a, "web", "2026-01-01T10:59:59+0100");
+        assert!(!a.ring);
         denied(&mut a, "api", "2026-01-01T10:00:01+0000");
-        assert_eq!(unseen(&a), [0, 0]);
+        assert_eq!((unseen(&a), a.ring), ([0, 0], true));
         denied(&mut a, "web", "2026-01-01T10:00:01+0000");
         denied(&mut a, "web", "2026-01-01T10:00:01+0000");
         assert_eq!((unseen(&a), a.shown().len()), ([0, 2], 1));

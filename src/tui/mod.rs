@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::io::{IsTerminal, stdin, stdout};
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{self, KeyEventKind};
@@ -33,6 +33,9 @@ use app::{Action, App};
 use form::Place;
 use mascot::Mascot;
 use worker::{Event, Follower};
+
+/// Least time between two rings of the bell.
+const BELL_PAUSE: Duration = Duration::from_secs(5);
 
 /// A proxy log that is followed.
 struct Log {
@@ -131,6 +134,8 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>, mouse: bool) -> Res<
         home: ctx.home.display().to_string(),
         dir: std::env::current_dir().unwrap_or_default().display().to_string(),
     };
+    let bell = ctx.cfg("bell") == "yes";
+    let mut rang: Option<Instant> = None;
     let wake = worker::poll(ctx, &tx);
     let mut logs = Logs::default();
     let mut redraw = true;
@@ -161,6 +166,11 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>, mouse: bool) -> Res<
                     wake.iter().for_each(|w| w.send(()).unwrap_or_default());
                 }
             }
+        }
+        // Not for each of many requests in a row.
+        if std::mem::take(&mut app.ring) && bell && rang.is_none_or(|t| t.elapsed() > BELL_PAUSE) {
+            execute!(stdout(), Print('\x07'))?;
+            rang = Some(Instant::now());
         }
         redraw |= app.animate(SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default());
         if redraw {

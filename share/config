@@ -18,3 +18,5 @@ mascot=yes
 # Use the mouse in the TUI (yes/no). The terminal then marks text only while
 # Shift is held.
 mouse=yes
+# Ring the terminal's bell in the TUI when a request is denied (yes/no).
+bell=no
