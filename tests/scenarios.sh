@@ -216,7 +216,7 @@ s_protect() {
   echo '{}' >"$w/.mcp.json"; p check a; p stop a; p recreate a; p start a
   del "$w/.mcp.json"; p check a; p start a; p recreate a
   del "$w/.claude"; p check a; p start a; ls -A "$w"
-  del "$w/.claude"; ln -s /x "$w/.claude"; p recreate a; p check a
+  del "$w/.claude"; ln -s /x "$w/.claude"; p start a; p recreate a; p check a; p start a
 }
 
 s_git() {
@@ -280,7 +280,11 @@ s_git_worktrees() {
 
 s_git_layouts() {
   ready; local w=$R/ws/a; p create claude a "$w"
-  repo "$w"; p check a; p recreate a; p check a; del "$w/.git"
+  repo "$w"; p check a; p recreate a; p check a
+  local f; for f in config hooks info commondir; do
+    mv "$w/.git/$f" "$w/x"; ln -s ../x "$w/.git/$f"; p start a; del "$w/.git/$f"; mv "$w/x" "$w/.git/$f"
+  done
+  mv "$w/.git" "$w/x"; ln -s x "$w/.git"; p start a; del "$w/.git" "$w/x"
   p check a; echo 'gitdir: /x' >"$w/.git"; p recreate a; p check a; del "$w/.git"
   ln -s /x "$w/.git"; p check a; p recreate a; p check a; del "$w/.git"
   repo "$w"; del "$w/.git/info"; ln -s /x "$w/.git/info"; p recreate a; p check a

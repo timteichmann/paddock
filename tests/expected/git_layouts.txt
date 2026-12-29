@@ -10,6 +10,21 @@ paddock: recreated containers for 'a' with localhost/paddock-claude:2.0.0 (home 
 $ paddock check a
 paddock: no problems found in ROOT/ws/a
 -> 0
+$ paddock start a
+paddock: error: ROOT/ws/a/.git/config was replaced by a symlink, which would mount what it points to; check it, then run 'paddock recreate a'
+-> 1
+$ paddock start a
+paddock: error: ROOT/ws/a/.git/hooks was replaced by a symlink, which would mount what it points to; check it, then run 'paddock recreate a'
+-> 1
+$ paddock start a
+paddock: error: ROOT/ws/a/.git/info was replaced by a symlink, which would mount what it points to; check it, then run 'paddock recreate a'
+-> 1
+$ paddock start a
+paddock: error: ROOT/ws/a/.git/commondir was replaced by a symlink, which would mount what it points to; check it, then run 'paddock recreate a'
+-> 1
+$ paddock start a
+paddock: error: ROOT/ws/a/.git was replaced by a symlink, which would mount what it points to; check it, then run 'paddock recreate a'
+-> 1
 $ paddock check a
 paddock: no problems found in ROOT/ws/a
 -> 0
@@ -75,6 +90,7 @@ create --name pd-a-agent --label paddock.instance=a --init --stop-timeout 5 --us
 -rw-r--r-- ROOT/home/.config/paddock/instances/a/packages.txt -> 
 -rw-r--r-- ROOT/home/.config/paddock/instances/a/proxy/allowlist.txt -> 
 -rw-r--r-- ROOT/home/.config/paddock/instances/a/proxy/squid.conf -> 
+-rw-r--r-- ROOT/home/.config/paddock/instances/a/session.lock -> 
 -rw-r--r-- ROOT/home/.config/paddock/instances/a/settings.txt -> 
 -rw-r--r-- ROOT/home/.config/paddock/instances/a/tool -> 
 -rw-r--r-- ROOT/home/.config/paddock/instances/a/workspace -> 

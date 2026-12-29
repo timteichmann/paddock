@@ -345,6 +345,7 @@ impl Instance<'_> {
             die!("containers for '{name}' are missing; run 'paddock recreate {name}'");
         }
         let ws = self.verify_workspace()?;
+        self.refuse_symlinks(&ws)?;
         self.restore_commondir(&ws)?;
         self.git_warnings(&ws, &mut |w| warn_str(&w));
         self.protect_check(&self.load_tool()?, &ws, false, &mut |w| warn_str(&w))?;

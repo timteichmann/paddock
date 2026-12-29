@@ -33,6 +33,9 @@ $ paddock start a
 paddock: instance 'a' is running
 -> 0
 .claude
+$ paddock start a
+paddock: error: ROOT/ws/a/.claude was replaced by a symlink, which would mount what it points to; check it, then run 'paddock recreate a'
+-> 1
 $ paddock recreate a
 paddock: warning: ROOT/ws/a/.claude is a symlink; it is not protected
 paddock: recreated containers for 'a' with localhost/paddock-claude:2.0.0 (home volume kept)
@@ -40,6 +43,10 @@ paddock: recreated containers for 'a' with localhost/paddock-claude:2.0.0 (home 
 $ paddock check a
 paddock: warning: ROOT/ws/a/.claude is not mounted read-only in 'a' (created after the instance?); claude on the host may run commands from it. Check it, then run 'paddock recreate a' to protect it
 -> 1
+$ paddock start a
+paddock: warning: ROOT/ws/a/.claude is not mounted read-only in 'a' (created after the instance?); claude on the host may run commands from it. Check it, then run 'paddock recreate a' to protect it
+paddock: instance 'a' is running
+-> 0
 === podman
 network create --internal --disable-dns -o isolate=true --label paddock.instance=a pd-a-int 
 network create -o isolate=true --label paddock.instance=a pd-a-ext 
@@ -66,6 +73,8 @@ rm -f -t 5 pd-a-agent
 rm -f -t 5 pd-a-proxy 
 create --name pd-a-proxy --label paddock.instance=a --init --stop-timeout 5 --userns=keep-id --user UID:GID --cap-drop=ALL --security-opt=no-new-privileges --memory=256m --cpus=0.5 --pids-limit=256 --hostname pd-a-proxy --network pd-a-int:ip=10.89.1.254 --network pd-a-ext --read-only --tmpfs /tmp:rw\,mode=1777\,size=64m -v ROOT/home/.config/paddock/instances/a/proxy:/etc/paddock:ro localhost/paddock-proxy:latest 
 create --name pd-a-agent --label paddock.instance=a --init --stop-timeout 5 --userns=keep-id --user UID:GID --cap-drop=ALL --security-opt=no-new-privileges --memory=4g --cpus=8 --pids-limit=2048 --label paddock.tool=claude --label paddock.tool-version=2.0.0 --label paddock.packages= --label paddock.settings= --hostname a --network pd-a-int --dns=none --add-host pd-a-proxy:10.89.1.254 -v pd-a-home:/home/agent:U -v ROOT/ws/a:/workspace:bind --label paddock.protected= -w /workspace -e HOME=/home/agent -e HTTPS_PROXY=http://pd-a-proxy:3128 -e https_proxy=http://pd-a-proxy:3128 -e HTTP_PROXY=http://pd-a-proxy:3128 -e http_proxy=http://pd-a-proxy:3128 -e NO_PROXY=localhost\,127.0.0.1 -e no_proxy=localhost\,127.0.0.1 -e NODE_USE_ENV_PROXY=1 -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 -e DISABLE_AUTOUPDATER=1 -e DISABLE_UPDATES=1 -e DISABLE_ERROR_REPORTING=1 -e DISABLE_FEEDBACK_COMMAND=1 -e CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1 -e ENABLE_CLAUDEAI_MCP_SERVERS=false -e CLAUDE_CODE_DISABLE_ARTIFACT=1 -e CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1 -e PADDOCK_INSTANCE=a -e PADDOCK_TOOL=claude localhost/paddock-claude:2.0.0 sleep infinity 
+start pd-a-proxy 
+start pd-a-agent 
 === files
 -rw-r--r-- ROOT/home/.config/paddock/images -> 
 -rw-r--r-- ROOT/home/.config/paddock/instances/a/domains.txt -> 

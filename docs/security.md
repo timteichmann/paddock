@@ -65,7 +65,10 @@ other tools on a workspace the agent can write to.
 The workspace is checked again before its containers are created or started:
 if it now resolves to a different path, e.g. because a directory in the path
 was replaced by a symlink, paddock refuses to start. Filesystems mounted below
-the workspace are not visible in the instance.
+the workspace are not visible in the instance. It also refuses if `.git`, or
+another path in the workspace that is mounted on its own, was replaced by a
+symlink. The agent of another instance with the same workspace could do that,
+if that instance was created before the path existed or for another tool.
 
 ## Git
 
