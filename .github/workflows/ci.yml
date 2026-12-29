@@ -15,7 +15,45 @@ permissions:
   contents: read
 
 jobs:
+  # Raises z of the version x.y.z once in each pull request to main, which only
+  # takes changes through pull requests. Not for forks, where the token is
+  # read-only.
+  bump:
+    if: >-
+      github.event_name == 'pull_request' && github.base_ref == 'main' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: write
+    outputs:
+      moved: ${{ steps.bump.outputs.moved }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref }}
+          fetch-depth: 0
+      # Checks belong to the commit that started the run, and a push with the
+      # workflow's token starts none. So start a new run for the new commit and
+      # skip the tests in this one.
+      - id: bump
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          packaging/bump-version.sh "$BRANCH"
+          if [[ $(git rev-parse HEAD) != "$STARTED_FOR" ]]; then
+            gh workflow run ci.yml --ref "$BRANCH"
+            echo moved=true >>"$GITHUB_OUTPUT"
+          fi
+        env:
+          BRANCH: ${{ github.head_ref }}
+          STARTED_FOR: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+
+  # Also run if bump was skipped.
   lint:
+    needs: bump
+    if: ${{ !cancelled() && needs.bump.outputs.moved != 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -29,6 +67,8 @@ jobs:
       - run: tests/tui.py
 
   install:
+    needs: bump
+    if: ${{ !cancelled() && needs.bump.outputs.moved != 'true' }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
