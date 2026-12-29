@@ -44,23 +44,27 @@ pub enum Dialog {
     Help,
     /// All messages, scrolled up by this many lines.
     Messages(u16),
-    Stop(String),
-    Yolo(String),
-    Recreate(String),
+    Ask(Question),
     /// Removing an instance needs its name typed.
     Remove {
         name: String,
         typed: String,
-    },
-    Allow {
-        instance: String,
-        host: String,
     },
     AddDomain {
         instance: String,
         typed: String,
         error: String,
     },
+}
+
+/// Asked before anything happens, so that a key pressed by accident does
+/// nothing. n and Esc are the answer no.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    pub title: &'static str,
+    pub text: String,
+    /// Key, what it means and what it does.
+    pub choices: Vec<(char, String, Action)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -233,14 +237,17 @@ impl App {
         if let Some(d) = self.dialog.take() {
             self.dialog_key(d, k.code)
         } else {
-            self.main_key(k.code)
+            self.main_key(k.code);
+            None
         }
     }
 
-    fn main_key(&mut self, key: KeyCode) -> Option<Action> {
+    fn main_key(&mut self, key: KeyCode) {
         match key {
-            KeyCode::Char('q') if self.busy.is_some() => self.quitting = true,
-            KeyCode::Char('q') => return Some(Action::Quit),
+            KeyCode::Char('q') => {
+                let text = "Quit paddock? Instances keep running.".into();
+                self.ask("quit", text, "quit", Action::Quit);
+            }
             KeyCode::Char('?') => self.dialog = Some(Dialog::Help),
             KeyCode::Char('m') => self.dialog = Some(Dialog::Messages(0)),
             KeyCode::Tab | KeyCode::BackTab => {
@@ -270,42 +277,80 @@ impl App {
                     self.name().map(|instance| Dialog::AddDomain { instance, typed, error });
             }
             KeyCode::Char('a') => self.ask_allow(),
-            KeyCode::Char('-') | KeyCode::Delete if self.allowlist => return self.remove_domain(),
-            KeyCode::Enter => return self.session("attach"),
-            KeyCode::Char('b') => return self.session("shell"),
-            KeyCode::Char('Y') => {
-                if self.row()?.yolo_args.is_empty() {
-                    let m = format!("tool '{}' has no --yolo mode", self.row()?.summary.tool);
-                    self.message(m);
-                } else {
-                    self.dialog = self.name().map(Dialog::Yolo);
-                }
+            KeyCode::Char('-') | KeyCode::Delete if self.allowlist => self.remove_domain(),
+            KeyCode::Enter => self.ask_about("attach", "Run the tool in", "", &[]),
+            KeyCode::Char('Y') => self.ask_yolo(),
+            KeyCode::Char('b') => self.ask_about("shell", "Open a shell in", "", &[]),
+            KeyCode::Char('s') => {
+                self.ask_about("start", "Start", "It keeps running until you stop it.", &[]);
             }
+            KeyCode::Char('x') => self.ask_about("stop", "Stop", "This ends its sessions.", &[]),
             KeyCode::Char('c') => {
-                let name = self.name()?;
-                return self.run(&["check", &name]);
+                self.ask_about("check", "Check the workspace of", "This changes nothing.", &[]);
             }
-            KeyCode::Char('r') => self.dialog = self.name().map(Dialog::Recreate),
+            KeyCode::Char('r') => self.ask_about(
+                "recreate",
+                "Recreate the containers of",
+                "This ends its sessions and stops it. The workspace and the home volume with the login are kept.",
+                &[],
+            ),
             KeyCode::Char('D') => {
                 self.dialog = self.name().map(|name| Dialog::Remove { name, typed: String::new() });
             }
-            KeyCode::Char('s') => {
-                let name = self.name()?;
-                return self.run(&["start", &name]);
-            }
-            KeyCode::Char('x') => self.dialog = self.name().map(Dialog::Stop),
             _ => {}
         }
-        None
     }
 
     fn name(&self) -> Option<String> {
         self.row().map(|r| r.summary.name.clone())
     }
 
-    /// `paddock COMMAND <selected instance>`, on the terminal.
-    fn session(&self, command: &str) -> Option<Action> {
-        Some(Action::Session(vec![command.into(), self.name()?]))
+    fn ask(&mut self, title: &'static str, text: String, yes: &str, action: Action) {
+        let choices = vec![('y', format!("yes, {yes}"), action)];
+        self.dialog = Some(Dialog::Ask(Question { title, text, choices }));
+    }
+
+    /// Asks whether to run `paddock COMMAND <selected instance> ARGS`: "WHAT
+    /// '<instance>'? NOTE"
+    fn ask_about(&mut self, command: &'static str, what: &str, note: &str, args: &[&str]) {
+        let Some(name) = self.name() else {
+            return;
+        };
+        let text = format!("{what} '{name}'? {note}");
+        let mut command_line = vec![command.to_string(), name];
+        command_line.extend(args.iter().map(|a| a.to_string()));
+        let action = match command {
+            "attach" | "shell" => Action::Session(command_line),
+            _ => Action::Run(command_line),
+        };
+        self.ask(command, text, command, action);
+    }
+
+    fn ask_yolo(&mut self) {
+        match self.row() {
+            Some(r) if r.yolo_args.is_empty() => {
+                let m = format!("tool '{}' has no --yolo mode", r.summary.tool);
+                self.message(m);
+            }
+            _ => self.ask_about(
+                "attach",
+                "Run the tool without its permission prompts in",
+                "It will run commands and edit files in the workspace without asking.",
+                &["--yolo"],
+            ),
+        }
+    }
+
+    /// Does what was confirmed; an action for the main loop is returned.
+    fn perform(&mut self, action: Action) -> Option<Action> {
+        match action {
+            Action::Run(args) => self.run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
+            Action::Quit if self.busy.is_some() => {
+                self.quitting = true;
+                None
+            }
+            a => Some(a),
+        }
     }
 
     fn move_by(&mut self, by: isize) {
@@ -326,17 +371,13 @@ impl App {
             (Dialog::Messages(n), KeyCode::Down | KeyCode::Char('j')) => {
                 self.dialog = Some(Dialog::Messages(n.saturating_sub(1)));
             }
-            (Dialog::Stop(name), KeyCode::Char('y')) => return self.run(&["stop", &name]),
-            (Dialog::Allow { instance, host }, KeyCode::Char('y')) => {
-                return self.run(&["domains", &instance, "add", &host]);
+            (Dialog::Ask(q), KeyCode::Char(c)) if q.choices.iter().any(|(k, ..)| *k == c) => {
+                let action = q.choices.into_iter().find(|(k, ..)| *k == c)?.2;
+                return self.perform(action);
             }
-            (Dialog::Allow { instance, host }, KeyCode::Char('w')) => {
-                return self.run(&["domains", &instance, "add", &format!(".{host}")]);
-            }
-            (Dialog::Recreate(name), KeyCode::Char('y')) => return self.run(&["recreate", &name]),
-            // The dialog names the instance; the selection can have changed.
-            (Dialog::Yolo(name), KeyCode::Char('y')) => {
-                return Some(Action::Session(vec!["attach".into(), name, "--yolo".into()]));
+            // Other keys neither answer nor close it.
+            (d @ Dialog::Ask(_), key) if !matches!(key, KeyCode::Char('n') | KeyCode::Esc) => {
+                self.dialog = Some(d);
             }
             (Dialog::Remove { name, mut typed }, key) => match key {
                 KeyCode::Enter if typed == name => return self.run(&["rm", &name, "--force"]),
@@ -383,18 +424,26 @@ impl App {
     }
 
     /// Removes the selected entry of the allowlist, if it is the instance's own.
-    fn remove_domain(&mut self) -> Option<Action> {
-        let name = self.name()?;
-        let (source, domain) = self.row()?.allowlist.get(self.allowlist_state.selected()?)?.clone();
+    fn remove_domain(&mut self) {
+        let selected = self.allowlist_state.selected();
+        let Some((row, i)) = self.row().zip(selected) else {
+            return;
+        };
+        let Some((source, domain)) = row.allowlist.get(i).cloned() else {
+            return;
+        };
         let file = match source {
-            Source::Instance => return self.run(&["domains", &name, "rm", &domain]),
-            Source::Tool => format!("tools/{}/domains.txt", self.row()?.summary.tool),
+            Source::Instance => {
+                let text = format!("No longer let '{}' reach {domain}?", row.summary.name);
+                let args = ["domains", &row.summary.name, "rm", &domain].map(String::from);
+                return self.ask("remove a domain", text, "remove it", Action::Run(args.into()));
+            }
+            Source::Tool => format!("tools/{}/domains.txt", row.summary.tool),
             Source::Base => "domains.txt".into(),
         };
         self.message(format!(
             "{domain} is not from the instance's own list but from {file}, for other instances too; to change that, put your own {file} into the config dir"
         ));
-        None
     }
 
     /// Asks whether to allow the host of the selected request; while
@@ -430,7 +479,20 @@ impl App {
             Some(p) => self.message(format!("{host} {p}")),
             None => {
                 let host = host.to_ascii_lowercase();
-                self.dialog = Some(Dialog::Allow { instance, host });
+                let choice = |key, what: &str, domain: String| {
+                    let args = ["domains", &instance, "add", &domain].map(String::from);
+                    (key, format!("yes, {domain}{what}"), Action::Run(args.into()))
+                };
+                self.dialog = Some(Dialog::Ask(Question {
+                    title: "allow a domain",
+                    text: format!(
+                        "Let '{instance}' reach {host}? The agent can then also send data to it."
+                    ),
+                    choices: vec![
+                        choice('y', "", host.clone()),
+                        choice('w', " (with all subdomains)", format!(".{host}")),
+                    ],
+                }));
             }
         }
     }
@@ -505,7 +567,7 @@ pub mod tests {
     #[test]
     fn sessions() {
         let mut a = app();
-        assert_eq!(press(&mut a, "b"), session(&["shell", "api"]));
+        assert_eq!(press(&mut a, "by"), session(&["shell", "api"]));
         assert_eq!(press(&mut a, "Y"), None);
         assert_eq!(press(&mut a, "n"), None);
         assert_eq!(press(&mut a, "Yy"), session(&["attach", "api", "--yolo"]));
@@ -530,7 +592,7 @@ pub mod tests {
         a.key(KeyCode::Esc.into());
         assert_eq!((a.dialog.clone(), press(&mut a, "ry")), (None, run(&["recreate", "web"])));
         a.busy = None;
-        assert_eq!(press(&mut a, "c"), run(&["check", "web"]));
+        assert_eq!(press(&mut a, "cy"), run(&["check", "web"]));
     }
 
     #[test]
@@ -540,7 +602,7 @@ pub mod tests {
             vec![(Source::Tool, "t.org".into()), (Source::Instance, "i.org".into())];
         assert_eq!(press(&mut a, "l-"), None);
         assert!(a.messages[0].contains("tools/claude/domains.txt"));
-        assert_eq!(press(&mut a, "vv-"), run(&["domains", "api", "rm", "i.org"]));
+        assert_eq!(press(&mut a, "vv-y"), run(&["domains", "api", "rm", "i.org"]));
         a.busy = None;
         assert_eq!(press(&mut a, "ax/y\n"), None);
         assert!(matches!(&a.dialog, Some(Dialog::AddDomain { error, .. }) if !error.is_empty()));
@@ -561,9 +623,9 @@ pub mod tests {
     #[test]
     fn selection_follows_the_instance() {
         let mut a = app();
-        assert_eq!(press(&mut a, "\n"), session(&["attach", "api"]));
+        assert_eq!(press(&mut a, "\ny"), session(&["attach", "api"]));
         press(&mut a, "vvv");
-        assert_eq!(press(&mut a, "\n"), session(&["attach", "web"]));
+        assert_eq!(press(&mut a, "\ny"), session(&["attach", "web"]));
         a.set_rows(vec![
             row("a", "running", &[]),
             row("b", "running", &[]),
@@ -584,13 +646,20 @@ pub mod tests {
     fn stop_asks_and_commands_run_one_at_a_time() {
         let mut a = app();
         assert_eq!(press(&mut a, "xn"), None);
-        assert_eq!(press(&mut a, "x\n"), None);
-        assert_eq!(press(&mut a, "xy"), run(&["stop", "api"]));
+        // Only the keys that are offered answer.
+        assert_eq!(press(&mut a, "x\n xq"), None);
+        assert!(matches!(&a.dialog, Some(Dialog::Ask(q)) if q.title == "stop"));
+        a.key(KeyCode::Esc.into());
+        assert_eq!(a.dialog, None);
         assert_eq!(press(&mut a, "s"), None);
+        press(&mut a, "n");
+        assert_eq!(press(&mut a, "xy"), run(&["stop", "api"]));
+        assert_eq!(press(&mut a, "sy"), None);
         assert!(a.messages.last().unwrap().contains("still running"));
-        assert_eq!((press(&mut a, "q"), a.quitting), (None, true));
+        assert_eq!((press(&mut a, "qy"), a.quitting), (None, true));
         a.busy = None;
-        assert_eq!(press(&mut a, "q"), Some(Action::Quit));
+        assert_eq!(press(&mut a, "q"), None);
+        assert_eq!(press(&mut a, "y"), Some(Action::Quit));
     }
 
     #[test]
@@ -603,8 +672,7 @@ pub mod tests {
         press(&mut a, "a");
         // A request that arrives now must not change what is confirmed.
         a.add_access(access("CONNECT evil.org 443 TCP_DENIED 403"));
-        assert_eq!(press(&mut a, "\n"), None);
-        press(&mut a, "a");
+        assert_eq!(press(&mut a, "\nq"), None);
         assert_eq!(press(&mut a, "y"), run(&["domains", "api", "add", "new.example.com"]));
         a.busy = None;
         press(&mut a, "a");

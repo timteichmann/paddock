@@ -35,7 +35,9 @@ d            show denied requests only
 End          follow the log again
 
 m            all messages
-q            quit; instances keep running";
+q            quit; instances keep running
+
+Actions ask first: y is yes, n or Esc is no.";
 
 /// Shown below the mascot.
 const VERSION: &str = concat!("paddock ", env!("CARGO_PKG_VERSION"));
@@ -245,14 +247,16 @@ fn message_text(app: &App, area: Rect, up: u16) -> Paragraph<'static> {
     let lines: Vec<Line> = app.messages.iter().map(|m| message_line(m)).collect();
     let p = Paragraph::new(lines).wrap(Wrap { trim: false });
     let inside = area.height.saturating_sub(2);
-    let last = (wrapped_lines(app, area.width.saturating_sub(2)) as u16).saturating_sub(inside);
+    let messages = app.messages.iter().map(String::as_str);
+    let last =
+        (wrapped_lines(messages, area.width.saturating_sub(2)) as u16).saturating_sub(inside);
     p.scroll((last.saturating_sub(up), 0))
 }
 
-/// Lines the messages take at this width, as the paragraph wraps them.
-fn wrapped_lines(app: &App, width: u16) -> usize {
+/// Lines that text takes at this width, as the paragraph wraps them.
+fn wrapped_lines<'a>(lines: impl Iterator<Item = &'a str>, width: u16) -> usize {
     let width = usize::from(width.max(1));
-    let lines = |m: &String| {
+    let wrapped = |m: &str| {
         let (mut n, mut used) = (1, 0);
         for word in m.split_inclusive(' ') {
             let full = Span::raw(word).width();
@@ -267,7 +271,7 @@ fn wrapped_lines(app: &App, width: u16) -> usize {
         }
         n
     };
-    app.messages.iter().map(lines).sum()
+    lines.map(wrapped).sum()
 }
 
 fn message_pane(f: &mut Frame, app: &App, area: Rect) {
@@ -295,52 +299,33 @@ fn dialog(f: &mut Frame, app: &App, d: &Dialog) {
             f.render_widget(message_text(app, screen, *up).block(b), screen);
             return;
         }
-        Dialog::Help => (" keys ", HELP.to_string()),
-        Dialog::Stop(name) => (
-            " stop ",
-            format!("Stop '{name}'? This ends its sessions.\n\ny  stop\nany other key  cancel"),
-        ),
-        Dialog::Yolo(name) => (
-            " attach with --yolo ",
-            format!(
-                "Run the tool in '{name}' without its permission prompts? It will run commands and edit files in the workspace without asking.\n\ny  attach\nany other key  cancel"
-            ),
-        ),
-        Dialog::Recreate(name) => (
-            " recreate ",
-            format!(
-                "Recreate the containers of '{name}'? This ends its sessions and stops it. The workspace and the home volume with the login are kept.\n\ny  recreate\nany other key  cancel"
-            ),
-        ),
+        Dialog::Help => (" keys ".into(), HELP.to_string()),
+        Dialog::Ask(q) => {
+            let choices: String =
+                q.choices.iter().map(|(k, what, _)| format!("{k}  {what}\n")).collect();
+            (format!(" {} ", q.title), format!("{}\n\n{choices}n  no", q.text))
+        }
         Dialog::Remove { name, typed } => (
-            " remove ",
+            " remove ".into(),
             format!(
                 "Remove '{name}'? This deletes its home volume with the login and the agent's history, and its configuration. The workspace is kept.\n\nType the name to confirm: {typed}_\n\nEnter  remove\nEsc    cancel"
             ),
         ),
         Dialog::AddDomain { instance, typed, error } => (
-            " add a domain ",
+            " add a domain ".into(),
             format!(
                 "Domain that '{instance}' may reach (.example.com with all subdomains):\n\n{typed}_\n{error}\nEnter  add\nEsc    cancel"
             ),
         ),
-        Dialog::Allow { instance, host } => (
-            " allow a domain ",
-            format!(
-                "Let '{instance}' reach this domain? The agent can then also send data to it.\n\n\
-                 y  {host}\nw  .{host} (with all subdomains)\nany other key  cancel"
-            ),
-        ),
     };
     let width = 74.min(screen.width);
-    let inside = usize::from(width.saturating_sub(2)).max(1);
-    let height: usize = text.lines().map(|l| l.len() / inside + 1).sum();
+    let height = wrapped_lines(text.split('\n'), width.saturating_sub(2));
     let height = (height as u16 + 2).min(screen.height);
     let area =
         Rect { x: (screen.width - width) / 2, y: (screen.height - height) / 2, width, height };
     f.render_widget(Clear, area);
     let p = Paragraph::new(text).wrap(Wrap { trim: false });
-    f.render_widget(p.block(block(title.into(), true)), area);
+    f.render_widget(p.block(block(title, true)), area);
 }
 
 #[cfg(test)]
@@ -382,7 +367,9 @@ mod tests {
         let s = screen(&mut a, 90, 20);
         println!("{s}");
         assert!(
-            s.contains("y  example.com ") && s.contains("w  .example.com (with all subdomains)")
+            s.contains("y  yes, example.com ")
+                && s.contains("w  yes, .example.com (with all")
+                && s.contains("n  no")
         );
     }
 
@@ -452,7 +439,7 @@ mod tests {
     #[test]
     fn small_screens_and_all_dialogs() {
         for (w, h) in [(1, 1), (10, 5), (40, 10), (200, 60)] {
-            for keys in ["", "?", "m", "x", "a", "Y", "r", "D", "l", "la"] {
+            for keys in ["", "?", "m", "x", "a", "Y", "r", "D", "l", "la", "q", "\n"] {
                 let mut a = app();
                 a.add_access(access("CONNECT example.com 443 TCP_DENIED 403"));
                 press(&mut a, keys);

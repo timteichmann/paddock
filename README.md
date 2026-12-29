@@ -158,17 +158,20 @@ own home volume `pd-web-home` and survives `stop`/`start` and `recreate`
 `paddock` without a command (or `paddock tui`) lists the instances and follows the
 proxy log of the selected one. `Tab` switches between the two, `?` shows all keys:
 
-- `Enter` attaches, `Y` attaches with `--yolo` after asking, `b` opens a shell. The
-  session gets the whole terminal, and the TUI is back when it ends.
+- `Enter` attaches, `Y` attaches with `--yolo`, `b` opens a shell. The session gets
+  the whole terminal, and the TUI is back when it ends.
 - `s` starts the instance (it keeps running), `x` stops it, `r` recreates it, `c`
   checks the workspace. `D` removes the instance once you typed its name.
 - `a` allows the host of the selected denied request, or of the last denied one if
-  none is selected. It asks first and shows the exact domain: `y` allows that, `w`
-  also its subdomains. The agent chooses which hosts show up here, so check the name.
+  none is selected: `y` allows exactly that domain, `w` also its subdomains. The agent
+  chooses which hosts show up here, so check the name.
 - `l` shows the allowlist instead of the log, and where each entry comes from. There
   `a` adds a domain and `-` removes the selected one, if it is the instance's own.
 - `d` shows denied requests only, `m` all messages, `q` quits. Instances keep
   running.
+
+So that a key pressed by accident does nothing, all actions ask first: `y` is yes, `n`
+or `Esc` is no, and other keys do nothing. `Ctrl-C` quits at once.
 
 The column `RECREATE` appears when packages, settings or the version of the tool
 changed since an instance's containers were created. It does not notice a tool
