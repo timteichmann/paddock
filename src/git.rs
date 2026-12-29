@@ -210,50 +210,75 @@ fn has_own_commondir(git: &Path) -> bool {
         && matches!(read_untrusted(&f, MAX_SMALL), Untrusted::Data(b) if trim(&b, |c| *c == b'\n') == b".")
 }
 
-/// Up to 5 nested repositories below a workspace, relative to it; a 6th entry
-/// "..." if there are more: .git entries (directories or files) and
-/// directories git takes for a repository without one, with HEAD, objects and
-/// refs, or HEAD and commondir. "." is the workspace itself. The top-level
-/// .git is skipped, and so is what lies inside any .git. The agent chooses
-/// the names, hence the quoting.
-fn nested_repos(ws: &Path) -> Vec<String> {
-    let mut found = Vec::new();
-    // find copes with trees too deep for path-based calls.
+/// What the agent can hide from or show to git on the host, relative to a workspace.
+#[derive(Default)]
+struct Found {
+    /// Repositories: .git entries (directories or files) and directories git takes
+    /// for a repository without one. "" is the workspace itself, without its .git.
+    nested: Vec<PathBuf>,
+    /// Directories that can be entered but not listed: what is in them stays
+    /// hidden from this search, but git finds it by its name.
+    unlisted: Vec<PathBuf>,
+}
+
+/// True if git may take `d`, which has a HEAD, for a repository: with objects and
+/// refs, or with commondir.
+fn is_repo(d: &Path) -> bool {
+    d.join("objects").is_dir() && d.join("refs").is_dir() || d.join("commondir").exists()
+}
+
+/// Searches workspace `ws`. The top-level .git is skipped, and so is what lies
+/// inside any .git.
+fn search(ws: &Path) -> Found {
+    let mut found = Found::default();
+    // find does not start with it.
+    if fs::read_dir(ws).is_err() {
+        found.unlisted.push(".".into());
+    }
+    // find copes with trees too deep for path-based calls. What it prints begins with
+    // a letter for the kind.
     let child = Command::new("find")
         .arg(ws)
-        .args(["-mindepth", "1", "(", "-name", ".git", "-prune", "-o", "-name", "HEAD", ")"])
-        .args(["-printf", "%P\\0"])
+        .args(["-mindepth", "1"])
+        .args(["-type", "d", "-executable", "!", "-readable", "-printf", "u%P\\0", ","])
+        .args(["-name", ".git", "-printf", "g%P\\0", "-prune", "-o"])
+        .args(["-name", "HEAD", "-printf", "h%P\\0"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn();
     let Ok(mut child) = child else {
+        found.unlisted.push(".".into());
         return found;
     };
     for p in child.stdout.take().into_iter().flat_map(|o| BufReader::new(o).split(0)).flatten() {
-        let mut p = p.as_slice();
-        if p == b".git" {
-            continue;
-        }
-        if p == b"HEAD" || p.ends_with(b"/HEAD") {
-            p = &p[..p.len() - 4];
-            let d = ws.join(Path::new(std::ffi::OsStr::from_bytes(p)));
-            if !(d.join("objects").is_dir() && d.join("refs").is_dir())
-                && !d.join("commondir").exists()
-            {
-                continue;
+        let Some((kind, p)) = p.split_first() else { continue };
+        let p = PathBuf::from(OsString::from_vec(p.to_vec()));
+        match kind {
+            b'u' => found.unlisted.push(p),
+            b'g' if p != Path::new(".git") => found.nested.push(p),
+            b'h' => {
+                let d = p.parent().unwrap_or(Path::new(""));
+                if is_repo(&ws.join(d)) {
+                    found.nested.push(d.into());
+                }
             }
-            p = p.strip_suffix(b"/").unwrap_or(b".");
+            _ => {}
         }
-        if found.len() == 5 {
-            found.push("...".into());
-            break;
-        }
-        found.push(quote(p));
     }
-    let _ = child.kill();
     let _ = child.wait();
     found
+}
+
+/// Up to 5 paths and "..." if there are more. The agent chooses the names, hence the
+/// quoting.
+fn some(paths: &[PathBuf]) -> String {
+    let shown = |p: &PathBuf| if p.as_os_str().is_empty() { ".".into() } else { quote_path(p) };
+    let mut l: Vec<String> = paths.iter().take(5).map(shown).collect();
+    if paths.len() > 5 {
+        l.push("...".into());
+    }
+    l.join(" ")
 }
 
 impl Ctx {
@@ -430,8 +455,15 @@ impl Instance<'_> {
         // git uses when it runs in them, e.g. from a shell prompt. `git status`
         // or `git add` in the workspace runs git in each submodule the index
         // lists, with that repository's config.
-        let nested = nested_repos(ws).join(" ");
-        if !nested.is_empty() {
+        let found = search(ws);
+        if !found.unlisted.is_empty() {
+            let dirs = some(&found.unlisted);
+            warn(format!(
+                "directories in {shown_ws} that cannot be listed ({dirs}): a git repository in them stays hidden from this check, but git on the host can run what is configured there. Make them readable (chmod u+r) and check again before using git there"
+            ));
+        }
+        if !found.nested.is_empty() {
+            let nested = some(&found.nested);
             warn(format!(
                 "nested git repositories in {shown_ws} ({nested}): their config and hooks are writable by the agent, and git on the host runs them, also from 'git status' in {shown_ws}. See 'Git' in the paddock README before using git there"
             ));

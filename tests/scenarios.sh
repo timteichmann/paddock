@@ -270,6 +270,14 @@ s_git_names() {
   mkdir "$g/rebase-merge"; mkfifo "$g/rebase-merge/git-rebase-todo"; p check a
 }
 
+# What the agent could do so that a repository is not found.
+s_git_hidden() {
+  ready; local w=$R/ws/a g=$R/ws/a/.git; repo "$w"; p create claude a "$w"
+  # Only what can be entered: git cannot use the others either.
+  mkdir -p "$w/no/sub/.git" "$w/x y/sub/.git"; chmod 0 "$w/no"; chmod 0311 "$w/x y"; p check a
+  chmod 0755 "$w/no" "$w/x y"; del "$w/no" "$w/x y"; chmod 0311 "$w"; p check a; chmod 0755 "$w"
+}
+
 # Paths in .git/config: those the agent can write to are reported.
 s_git_paths() {
   ready; local w=$R/ws/a l; repo "$w"; p create claude a "$w"
