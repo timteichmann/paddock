@@ -561,7 +561,8 @@ def split(tmp):
     t.keys("echo same-$((40+2))\n")
     check("warnings that were accepted do not come again", t.prints("same-42"), t.out)
     enter_agent()
-    (r / "ws/sub/.git").mkdir(parents=True)
+    nested = r / "ws/$sub"  # tmux 3.4 prints a $ in another way
+    (nested / ".git").mkdir(parents=True)
     def answer(k):
         """Answers the question. It goes to a pane before it is closed, and until
         then it gets the keys. It runs in the only child of the server without a pane."""
@@ -577,7 +578,7 @@ def split(tmp):
     # nothing of the question is still to be read from the terminal.
     for how, enter in ("F6", F6), ("a click", "\x1b[<0;150;10M\x1b[<0;150;10m"):
         t.keys(enter)
-        check(f"new ones come with {how}", t.prints("Go to it anyway?"))
+        check(f"new ones come with {how}", t.prints("nested git repositories") and t.prints("Go to it anyway?"))
         answer("\n")
         t.keys(f"no to {how}\n")
         check("... and no goes back to the agent", t.prints(f"<no to {how}>") and panes(["agent*", "host"]))
@@ -586,7 +587,26 @@ def split(tmp):
     answer("y\n")
     t.keys("echo go-$((40+2))\n")
     check("... and yes goes to the host", t.prints("go-42") and panes(["agent", "host*"]))
-    shutil.rmtree(r / "ws/sub")
+    enter_agent()
+    enter_host()
+    t.keys("echo known-$((40+2))\n")
+    check("... from then on without the question", t.prints("known-42"))
+    # The same once more, after a check without warnings.
+    for old, new in (nested, r / "nested"), (r / "ws/.git", r / "git"):
+        old.rename(new)
+    enter_agent()
+    enter_host()
+    t.keys("echo clean-$((40+2))\n")
+    check("... nor if there are none", t.prints("clean-42"))
+    for old, new in (nested, r / "nested"), (r / "ws/.git", r / "git"):
+        new.rename(old)
+    enter_agent()
+    t.keys(F6)
+    check("... but it comes if they come back", t.prints("Go to it anyway?"))
+    answer("y\n")
+    t.keys("echo again-$((40+2))\n")
+    t.prints("again-42")
+    shutil.rmtree(nested)
     f8("y")
     check("F8 leaves the warnings to read", t.prints("Press Enter"), t.out)
     enter_agent()
