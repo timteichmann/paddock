@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Helpers are invoked indirectly through check/check_not (SC2317), and
 # single-quoted scripts are expanded by the shell in the container (SC2016):
-# shellcheck disable=SC2317,SC2016
+# shellcheck disable=SC2317,SC2329,SC2016
 # paddock acceptance tests. Run as a normal user after `paddock build`.
 #
 #   tests/acceptance.sh
@@ -12,7 +12,7 @@
 # runs the spec's acceptance tests and removes everything again.
 #
 # Environment overrides:
-#   PADDOCK            path to the paddock executable (default: ../paddock)
+#   PADDOCK            path to the paddock executable (default: ../target/release/paddock)
 #   PD_TEST_DENIED     domain used for allow/deny toggling (default: example.com)
 #   PD_TEST_DOMAIN2    extra domain only t2 may reach (default: example.org)
 #   PD_TEST_PUBLIC_DNS 1 = also check that an allowlisted public name resolving
@@ -22,7 +22,7 @@
 set -uo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-PADDOCK=${PADDOCK:-$HERE/../paddock}
+PADDOCK=${PADDOCK:-$HERE/../target/release/paddock}
 DENIED=${PD_TEST_DENIED:-example.com}
 DOMAIN2=${PD_TEST_DOMAIN2:-example.org}
 PUBLIC_DNS=${PD_TEST_PUBLIC_DNS:-1}
@@ -134,7 +134,7 @@ section "preflight: runs as a normal user (spec test 11)"
 check_not "not running as root (EUID=$EUID)" test "$EUID" -eq 0
 check "podman is rootless" test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
 # Quoted strings are dropped first: `paddock doctor` prints "sudo ..." fix hints.
-check_not "paddock never invokes sudo" bash -c "grep -vE '^[[:space:]]*#' '$PADDOCK' | sed -E 's/\"[^\"]*\"//g' | grep -qE '(^|[^a-z_])sudo[[:space:]]'"
+check_not "paddock never invokes sudo" bash -c "grep -hvE '^[[:space:]]*//' '$HERE'/../src/*.rs | sed -E 's/\"[^\"]*\"//g' | grep -qE '(^|[^a-z_])sudo[[:space:]]'"
 
 section "1. create + start + list"
 check "create claude $T1 $WS1 --domains pypi.org" pd create claude "$T1" "$WS1" --domains pypi.org

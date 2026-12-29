@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Copyright (C) 2026 Tim Teichmann
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# A podman for tests/compare.sh that only keeps state: objects are files in
+# $STUB/{ctr,net,vol,img} holding their labels, $STUB/run/<ctr> marks a running
+# container. Logs the commands that change something to $STUB/calls.
+# $STUB/fail holds a part of the commands that fail.
+set -u
+shopt -s nullglob
+
+# Only works in a directory that compare.sh made for it.
+if [[ ${STUB-} != /?* || ! -f $STUB/.paddock-stub ]]; then
+  echo "podman-stub: STUB is not a directory made by tests/compare.sh" >&2
+  exit 99
+fi
+mkdir -p "$STUB"/{ctr,net,vol,img,run}
+
+log() { printf '%q ' "$@" >>"$STUB/calls"; echo >>"$STUB/calls"; }
+esc() { printf '%s' "${1//\//%}"; } # image names contain slashes
+# The only place that deletes: one file, directly in a state directory.
+del() { # kind name
+  case $1 in ctr|net|vol|img|run) ;; *) echo "podman-stub: bad kind '$1'" >&2; exit 99 ;; esac
+  rm -f -- "${STUB:?}/${1:?}/$(esc "${2:?}")"
+}
+remove() { # kind args...: deletes the named objects, skipping options
+  local kind=$1 a; shift
+  for a; do
+    [[ $a == -* || $a == 5 ]] && continue
+    del "$kind" "$a"
+    [[ $kind != ctr ]] || del run "$a"
+  done
+}
+labels() { while (($#)); do [[ $1 == --label ]] && echo "$2"; shift; done; }
+last() { printf '%s' "${!#}"; }
+label() { sed -n "s/^$2=//p" "$1" | head -n1; }
+list() { # kind args...: names of the objects with the label (or key)
+  local f l="" found="" kind=$1; shift
+  while (($#)); do [[ $1 == --filter ]] && { l=${2#label=}; break; }; shift; done
+  for f in "$STUB/$kind"/*; do
+    if grep -qE "^$l(=|$)" "$f"; then found+=${f##*/}$'\n'; fi
+  done
+  # In one write: the reader may be a grep -q, which exits on the first match.
+  printf '%s' "$found"
+}
+
+if [[ -s $STUB/fail && $* == *$(<"$STUB/fail")* ]]; then
+  log FAILED "$@"; echo "stub: failed" >&2; exit 125
+fi
+
+case "$1 ${2-}" in
+  "--version "*) echo "podman version 5.7.1" ;;
+  "info --format")
+    if [[ $3 == *Store* ]]; then printf '%s\n' "$STUB/store" "$STUB/store/volumes"
+    else echo "true|netavark|v2|cpu memory pids "; fi ;;
+  "container exists") [[ -e $STUB/ctr/$3 ]] ;;
+  "network exists") [[ -e $STUB/net/$3 ]] ;;
+  "volume exists") [[ -e $STUB/vol/$3 ]] ;;
+  "image exists") [[ -e $STUB/img/$(esc "$3") ]] ;;
+  "create --name")
+    log "$@"
+    { echo "image=$(printf '%s\n' "$@" | grep -m1 '^localhost/')"; labels "$@"; } >"$STUB/ctr/$3" ;;
+  "network create") log "$@"; labels "$@" >"$STUB/net/$(last "$@")" ;;
+  "volume create") log "$@"; labels "$@" >"$STUB/vol/$(last "$@")" ;;
+  "start "*) log "$@"; : >"$STUB/run/$2" ;;
+  "stop "*) log "$@"; del run "$4" ;;
+  "rm "*) log "$@"; remove ctr "${@:2}" ;;
+  "network rm") log "$@"; remove net "${@:3}" ;;
+  "volume rm") log "$@"; remove vol "${@:3}" ;;
+  "ps "*) list ctr "$@" ;;
+  "network ls") list net "$@" ;;
+  "volume ls") list vol "$@" ;;
+  "network inspect") [[ -e $STUB/net/$(last "$@") ]] && echo "fd00::/64 10.89.1.0/24 " ;;
+  "container inspect")
+    f=$STUB/ctr/$5
+    [[ -e $f ]] || exit 125
+    case $4 in
+      *State.Status*) if [[ -e $STUB/run/$5 ]]; then echo running; else echo created; fi ;;
+      *.Image*) label "$f" image ;;
+      *index*) k=${4#*\"}; label "$f" "${k%%\"*}" | grep . || echo ;;
+    esac ;;
+  "inspect "*)
+    for f in "$STUB/ctr/$(esc "$2")" "$STUB/img/$(esc "$2")"; do
+      [[ -e $f ]] || continue
+      printf '[\n {\n  "Config": {\n   "Labels": {\n'
+      grep '^paddock\.' "$f" | sed 's/\([^=]*\)=\(.*\)/    "\1": "\2",/; $s/,$//'
+      printf '   }\n  }\n }\n]\n'
+      exit 0
+    done
+    exit 125 ;;
+  "image inspect")
+    f=$STUB/img/$(esc "$5")
+    [[ -e $f ]] || exit 125
+    if [[ $4 == *RepoTags* ]]; then echo 1; else echo "id-$(sha256sum <"$f" | cut -c1-12)"; fi ;;
+  "images -q")
+    if [[ $* == *dangling* ]]; then cat "$STUB/dangling" 2>/dev/null || true
+    else list img "$@"; fi ;;
+  "images --format") for f in "$STUB"/img/*; do n=$(basename "$f"); echo "${n//%//}"; done ;;
+  "build "*)
+    log "$@"
+    name="" file="" args=("$@")
+    while (($#)); do case $1 in -t) name=$2 ;; -f) file=$2 ;; esac; shift; done
+    sed 's/^/    | /' "$file" >>"$STUB/calls"
+    ! grep -q no-such-package "$file" || exit 1
+    { sed 's/^/file=/' "$file"; labels "${args[@]}"; } >"$STUB/img/$(esc "$name")" ;;
+  "rmi "*)
+    log "$@"
+    ! grep -qxF -- "$(last "$@")" "$STUB/in-use" 2>/dev/null || exit 2
+    remove img "${@:2}"
+    if [[ -f $STUB/dangling ]]; then
+      left=$(grep -vxF -- "$(last "$@")" "$STUB/dangling")
+      printf '%s\n' "$left" >"$STUB/dangling"
+    fi ;;
+  "logs "*)
+    echo "2026/01/01 kid1| Accepting HTTP Socket connections at conn1 local=10.89.1.254:3128 remote=[::]" >&2
+    cat "$STUB/access" 2>/dev/null || true ;;
+  "exec "*)
+    log "$@"
+    [[ $2 == -i || $2 == -it ]] || exit 0
+    while (($#)) && [[ $1 != pd-* ]]; do shift; done
+    shift
+    case $1 in
+      bash) exec "$@" ;;
+      *) printf 'tool:'; printf ' <%s>' "$@"; echo; exit 3 ;;
+    esac ;;
+  *) echo "stub: unexpected: $*" >&2; exit 99 ;;
+esac
