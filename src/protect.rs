@@ -51,6 +51,34 @@ impl Ctx {
 }
 
 impl Instance<'_> {
+    /// Refuses to start if something in the workspace that the containers mount is a
+    /// symlink by now: podman would mount what it points to. The agent cannot do
+    /// that to its own mounts, but one of another instance with the same workspace
+    /// can, if it has not mounted them too.
+    pub fn refuse_symlinks(&self, ws: &Path) -> Res<()> {
+        let protected = self.agent_label("paddock.protected");
+        let mut mounted: Vec<&str> = protected.split(',').filter(|p| !p.is_empty()).collect();
+        let on = |label: &str| self.agent_label(label) == "protected";
+        if on("paddock.git") {
+            mounted.extend([".git", ".git/config", ".git/hooks"]);
+            for (label, path) in [
+                ("paddock.git-info", ".git/info"),
+                ("paddock.git-commondir", ".git/commondir"),
+                ("paddock.git-worktree-config", ".git/config.worktree"),
+            ] {
+                mounted.extend(on(label).then_some(path));
+            }
+        }
+        if let Some(path) = mounted.iter().map(|m| ws.join(m)).find(|p| is_symlink(p)) {
+            die!(
+                "{} was replaced by a symlink, which would mount what it points to; check it, then run 'paddock recreate {}'",
+                path.display(),
+                self.name
+            );
+        }
+        Ok(())
+    }
+
     /// Before the agent starts: re-creates missing protected directories
     /// (podman cannot start with a missing bind source) and refuses a missing
     /// file. Warns about protected paths that exist but are not mounted

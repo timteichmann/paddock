@@ -36,6 +36,20 @@ p() {
   "$PADDOCK" "$@" 2>&1 </dev/null
   echo "-> $?"
 }
+# Waits until podman was called for the $2nd time with a command like pattern $1.
+# Not for some time: tail tells when there is a new line. The limit is only for a
+# test that would hang.
+called() {
+  local calls tail line left=${2:-1}
+  exec {calls}< <(exec timeout 60 tail -n +1 -f "$STUB/calls")
+  tail=$!
+  while ((left > 0)) && IFS= read -r line <&"$calls"; do
+    # shellcheck disable=SC2053
+    [[ $line != $1 ]] || left=$((left - 1))
+  done
+  ((left == 0)) || echo "not called: $1"
+  kill "$tail" 2>/dev/null; exec {calls}<&-
+}
 # Deletes files and directories below $R.
 del() {
   local f
@@ -102,8 +116,10 @@ s_workspaces() {
   TMUX_TMPDIR=$R/ws/t p create claude b "$R/ws/t"
   echo >"$R/file"; p create claude b "$R/file"
   p create claude b "$R/ws/x/../b c"; p create claude c "$R/ws/a"
-  mv "$R/ws/a" "$R/ws/a2"; p start a
+  TMUX_TMPDIR=$R/ws/a p start a; mv "$R/ws/a" "$R/ws/a2"; p start a
   ln -s a2 "$R/ws/a"; p start a; p recreate a; p check a
+  echo "$HOME/.ssh" >"$C/instances/a/workspace"; mkdir "$HOME/.ssh"
+  p start a; p recreate a; p check a; p stop a; echo "$R/ws/a" >"$C/instances/a/workspace"
   del "$C/instances/b/tool"; p start b
   echo '../x' >"$C/instances/b/tool"; p recreate b
   del "$R/ws/a"; mv "$R/ws/a2" "$R/ws/a"
@@ -119,6 +135,8 @@ s_config() {
   echo 'include x' >"$C/squid-extra.conf"; p start a; p domains a add b.org
   cat "$C/instances/a/proxy/squid.conf"
   del "$C/squid-extra.conf"; p domains a add c.org
+  # Relative paths could lead into a workspace.
+  PADDOCK_DATA_DIR=share p list; XDG_CONFIG_HOME=x p list; HOME=x p list
   printf 'a.com b.com # x\n\nbad_one.com\n' >"$C/instances/a/domains.txt"
   p list; p domains a add x.org; p recreate a
   printf 'a.com\x1b[2K\n' >"$C/instances/a/domains.txt"; p recreate a
@@ -216,7 +234,7 @@ s_protect() {
   echo '{}' >"$w/.mcp.json"; p check a; p stop a; p recreate a; p start a
   del "$w/.mcp.json"; p check a; p start a; p recreate a
   del "$w/.claude"; p check a; p start a; ls -A "$w"
-  del "$w/.claude"; ln -s /x "$w/.claude"; p recreate a; p check a
+  del "$w/.claude"; ln -s /x "$w/.claude"; p start a; p recreate a; p check a; p start a
 }
 
 s_git() {
@@ -230,6 +248,9 @@ s_git() {
   mkdir -p "$g/refs/replace"; p check a; echo >"$g/refs/replace/x"; p check a; del "$g/refs/replace"
   echo >"$g/info/grafts"; echo /y >"$g/objects/info/alternates"; echo /z >"$g/commondir"
   mkdir -p "$g/modules/m"; echo >"$g/modules/m/config"; p check a; p stop a; p recreate a; p check a
+  # Its own directory is what paddock writes; start does so again if it is gone.
+  del "$g/commondir"; p recreate a; cat "$g/commondir"; del "$g/commondir"; p start a; cat "$g/commondir"; p stop a
+  del "$g/commondir"; ln -s config "$g/commondir"; p check a
   del "$g"/{info/grafts,commondir,modules,objects/info,refs}
   ln -s /x "$g/refs"; ln -s /y "$g/objects/info"; p check a
 }
@@ -277,7 +298,11 @@ s_git_worktrees() {
 
 s_git_layouts() {
   ready; local w=$R/ws/a; p create claude a "$w"
-  repo "$w"; p check a; p recreate a; p check a; del "$w/.git"
+  repo "$w"; p check a; p recreate a; p check a
+  local f; for f in config hooks info commondir; do
+    mv "$w/.git/$f" "$w/x"; ln -s ../x "$w/.git/$f"; p start a; del "$w/.git/$f"; mv "$w/x" "$w/.git/$f"
+  done
+  mv "$w/.git" "$w/x"; ln -s x "$w/.git"; p start a; del "$w/.git" "$w/x"
   p check a; echo 'gitdir: /x' >"$w/.git"; p recreate a; p check a; del "$w/.git"
   ln -s /x "$w/.git"; p check a; p recreate a; p check a; del "$w/.git"
   repo "$w"; del "$w/.git/info"; ln -s /x "$w/.git/info"; p recreate a; p check a
@@ -296,12 +321,9 @@ s_sessions() {
 s_two_sessions() {
   ready; p create claude a "$R/ws/a"
   mkfifo "$R/in"; "$PADDOCK" shell a <"$R/in" >/dev/null 2>&1 &
-  local first=$! i
+  local first=$!
   exec 5>"$R/in"
-  for ((i = 0; i < 200; i++)); do
-    [[ $(tail -n1 "$STUB/calls") != *"pd-a-agent bash " ]] || break
-    sleep 0.05
-  done
+  called "*pd-a-agent bash "
   p shell a 5>&-; p list; exec 5>&-; wait "$first"; echo "-> $?"; p list
 }
 
@@ -309,17 +331,14 @@ s_two_sessions() {
 s_signals() {
   ready; p create claude a "$R/ws/a"
   mkfifo "$R/in"
-  local sig pid i
+  local sig pid n=0
   for sig in HUP TERM; do
     echo "== $sig"
     "$PADDOCK" shell a <"$R/in" >/dev/null 2>&1 & pid=$!
     exec 5>"$R/in"
-    for ((i = 0; i < 200; i++)); do
-      [[ $(tail -n1 "$STUB/calls") != *"pd-a-agent bash " ]] || break
-      sleep 0.05
-    done
+    called "*pd-a-agent bash " $((++n))
     # The stub's hangup does nothing in the "container": end its shell.
-    kill "-$sig" "$pid"; sleep 0.3; exec 5>&-; wait "$pid"; echo "-> $?"; p list
+    kill "-$sig" "$pid"; called "*kill -HUP*" $((2 * n - 1)); exec 5>&-; wait "$pid"; echo "-> $?"; p list
   done
 }
 

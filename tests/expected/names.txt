@@ -131,6 +131,7 @@ paddock: error: invalid setting name 'Bad'
 network create --internal --disable-dns -o isolate=true --label paddock.instance=a pd-a-int 
 network create -o isolate=true --label paddock.instance=a pd-a-ext 
 volume create --label paddock.instance=a pd-a-home 
+run --rm --network=none --cap-drop=ALL localhost/paddock-proxy:latest sh -c openssl\ req\ -x509\ -newkey\ ec\ -pkeyopt\ ec_paramgen_curve:P-256\ -nodes\ -subj\ /CN=paddock\ -days\ 36500\ -keyout\ /tmp/key\ -out\ /tmp/cert\ 2\>/dev/null\ \&\&\ cat\ /tmp/key\ /tmp/cert 
 create --name pd-a-proxy --label paddock.instance=a --init --stop-timeout 5 --userns=keep-id --user UID:GID --cap-drop=ALL --security-opt=no-new-privileges --memory=256m --cpus=0.5 --pids-limit=256 --hostname pd-a-proxy --network pd-a-int:ip=10.89.1.254 --network pd-a-ext --read-only --tmpfs /tmp:rw\,mode=1777\,size=64m -v ROOT/home/.config/paddock/instances/a/proxy:/etc/paddock:ro localhost/paddock-proxy:latest 
 create --name pd-a-agent --label paddock.instance=a --init --stop-timeout 5 --userns=keep-id --user UID:GID --cap-drop=ALL --security-opt=no-new-privileges --memory=4g --cpus=8 --pids-limit=2048 --label paddock.tool=claude --label paddock.tool-version=2.0.0 --label paddock.packages= --label paddock.settings= --hostname a --network pd-a-int --dns=none --add-host pd-a-proxy:10.89.1.254 -v pd-a-home:/home/agent:U -v ROOT/ws/a:/workspace:bind -v ROOT/ws/a/.claude:/workspace/.claude:ro\,bind --label paddock.protected=.claude -w /workspace -e HOME=/home/agent -e HTTPS_PROXY=http://pd-a-proxy:3128 -e https_proxy=http://pd-a-proxy:3128 -e HTTP_PROXY=http://pd-a-proxy:3128 -e http_proxy=http://pd-a-proxy:3128 -e NO_PROXY=localhost\,127.0.0.1 -e no_proxy=localhost\,127.0.0.1 -e NODE_USE_ENV_PROXY=1 -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 -e DISABLE_AUTOUPDATER=1 -e DISABLE_UPDATES=1 -e DISABLE_ERROR_REPORTING=1 -e DISABLE_FEEDBACK_COMMAND=1 -e CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1 -e ENABLE_CLAUDEAI_MCP_SERVERS=false -e CLAUDE_CODE_DISABLE_ARTIFACT=1 -e CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1 -e PADDOCK_INSTANCE=a -e PADDOCK_TOOL=claude localhost/paddock-claude:2.0.0 sleep infinity 
 === files
@@ -139,6 +140,7 @@ create --name pd-a-agent --label paddock.instance=a --init --stop-timeout 5 --us
 -rw-r--r-- ROOT/home/.config/paddock/instances/a/packages.txt -> 
 -rw-r--r-- ROOT/home/.config/paddock/instances/a/proxy/allowlist.txt -> 
 -rw-r--r-- ROOT/home/.config/paddock/instances/a/proxy/squid.conf -> 
+-rw-r--r-- ROOT/home/.config/paddock/instances/a/proxy/tls.pem -> 
 -rw-r--r-- ROOT/home/.config/paddock/instances/a/settings.txt -> 
 -rw-r--r-- ROOT/home/.config/paddock/instances/a/tool -> 
 -rw-r--r-- ROOT/home/.config/paddock/instances/a/workspace -> 
@@ -165,6 +167,9 @@ paddock.invalid
 
 # Listen on the internal network only.
 http_port 10.89.1.254:3128
+# From this proxy to itself, see below.
+http_port 127.0.0.1:3129 ssl-bump tls-cert=/etc/paddock/tls.pem generate-host-certificates=off
+cache_peer 127.0.0.1 parent 3129 0 no-query no-digest no-netdb-exchange name=paddock_tls
 icp_port 0
 htcp_port 0
 
@@ -179,10 +184,17 @@ shutdown_lifetime 1 seconds
 logfile_rotate 0
 
 logformat paddock paddock-access %{%Y-%m-%dT%H:%M:%S%z}tl %>a %rm %>rd %>rP %Ss %>Hs
-access_log stdio:/dev/stdout paddock
+# A name in a TLS connection that is not allowed, as a denied request for it.
+logformat paddock_name paddock-access %{%Y-%m-%dT%H:%M:%S%z}tl %>a CONNECT %#ssl::>sni %>rP TCP_DENIED 403
+acl agent_net src 10.89.1.0/24
+acl self src 10.89.1.254/32 127.0.0.1/32
+acl tls_port localport 3129
+acl probe_name dstdomain -n paddock.invalid
+acl allowed_name ssl::server_name "/etc/paddock/allowlist.txt"
+access_log stdio:/dev/stdout paddock agent_net !self
+access_log stdio:/dev/stdout paddock_name tls_port !allowed_name
 cache_log /dev/stderr
 
-acl agent_net src 10.89.1.0/24
 acl allowlist dstdomain -n "/etc/paddock/allowlist.txt"
 acl CONNECT method CONNECT
 acl port_https port 443
@@ -196,15 +208,36 @@ acl proto_http proto HTTP
 acl forbidden_dst dst 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.88.99.0/24 192.168.0.0/16 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 224.0.0.0/4 240.0.0.0/4
 acl forbidden_dst dst ::/128 ::1/128 64:ff9b::/96 64:ff9b:1::/48 fc00::/7 fe80::/10 fec0::/10 2001:db8::/32 ff00::/8
 
-http_access deny !agent_net
+http_access deny !agent_net !tls_port
+http_access deny tls_port !self
+http_access deny tls_port !CONNECT
 http_access deny !allowlist
 http_access deny CONNECT !port_https
 http_access deny !CONNECT !port_http
 http_access deny !CONNECT !proto_http
+# paddock's own request after a start, see PROBE; not worth a DNS lookup.
+http_access allow CONNECT self probe_name
 http_access deny forbidden_dst
 http_access allow agent_net
+http_access allow tls_port self
 http_access deny all
 
+# An allowed host can share its servers with others (a CDN), and the name in the
+# TLS connection chooses between them. So allowed tunnels go through tls_port,
+# which reads that name, passes the connection on as it is, or ends it. Not on
+# the first port: Squid would answer denied requests there with a certificate of
+# its own instead of 403.
+cache_peer_access paddock_tls allow CONNECT !tls_port
+cache_peer_access paddock_tls deny all
+never_direct allow CONNECT !tls_port
+acl step1 at_step SslBump1
+ssl_bump peek step1
+ssl_bump splice allowed_name
+ssl_bump terminate all
+
+--- ROOT/home/.config/paddock/instances/a/proxy/tls.pem
+-----BEGIN PRIVATE KEY-----
+-----BEGIN CERTIFICATE-----
 --- ROOT/home/.config/paddock/instances/a/settings.txt
 # tool settings that are on for instance a (see paddock settings a list)
 --- ROOT/home/.config/paddock/instances/a/tool

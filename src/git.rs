@@ -19,13 +19,16 @@ use sha2::{Digest, Sha256};
 
 use crate::config::{Ctx, Instance};
 use crate::fsutil::{
-    Untrusted, exists_or_link, is_below, is_symlink, normalize, read_untrusted, resolve, subdirs,
+    Untrusted, atomic_write, exists_or_link, is_below, is_symlink, normalize, read_untrusted,
+    resolve, subdirs,
 };
 use crate::podman;
 use crate::protect::workspace_mount;
 use crate::quote::quote;
 use crate::ui::{Context, Res};
 
+/// Content of the .git/commondir that paddock creates: the git dir itself.
+const OWN_COMMONDIR: &[u8] = b".\n";
 /// Largest config, todo or commondir file that is read.
 const MAX_SMALL: u64 = 16 << 20;
 /// Largest packed-refs or alternates file that is read.
@@ -199,6 +202,14 @@ fn alternates_sum(git: &Path) -> String {
     }
 }
 
+/// True if commondir in a git dir names the git dir itself, as paddock writes it:
+/// git then reads config and hooks from where it does without the file.
+fn has_own_commondir(git: &Path) -> bool {
+    let f = git.join("commondir");
+    !is_symlink(&f)
+        && matches!(read_untrusted(&f, MAX_SMALL), Untrusted::Data(b) if trim(&b, |c| *c == b'\n') == b".")
+}
+
 /// Up to 5 nested repositories below a workspace, relative to it; a 6th entry
 /// "..." if there are more: .git entries (directories or files) and
 /// directories git takes for a repository without one, with HEAD, objects and
@@ -314,6 +325,19 @@ impl Ctx {
             } else {
                 warn!("{} is a symlink; it is not protected", info.display());
             }
+            // With commondir, git reads config and hooks from another directory.
+            // It cannot be kept from being created, but be there already.
+            let common = g.join("commondir");
+            if !exists_or_link(&common) {
+                atomic_write(&common, OWN_COMMONDIR)?;
+            }
+            if has_own_commondir(&g) {
+                args.push("-v".into());
+                args.push(workspace_mount(&common, ".git/commondir", &ro));
+                labels.push("paddock.git-commondir=protected".into());
+            } else {
+                warn!("{} names another directory; it is not protected", common.display());
+            }
             if mount_wt {
                 args.push("-v".into());
                 args.push(workspace_mount(&wt, ".git/config.worktree", &ro));
@@ -385,6 +409,15 @@ impl Instance<'_> {
         let format = format!("{{{{index .Config.Labels \"{label}\"}}}}");
         podman::capture(&["container", "inspect", "--format", &format, &self.agent()])
             .map_or(String::new(), |s| s.trim_end_matches('\n').into())
+    }
+
+    /// Before the agent starts: podman cannot start without the file it mounts.
+    pub fn restore_commondir(&self, ws: &Path) -> Res<()> {
+        let common = ws.join(".git/commondir");
+        if self.agent_label("paddock.git-commondir") == "protected" && !exists_or_link(&common) {
+            atomic_write(&common, OWN_COMMONDIR)?;
+        }
+        Ok(())
     }
 
     /// Warnings about git state in workspace `ws` that the mounts cannot
@@ -480,9 +513,13 @@ impl Instance<'_> {
             }
         }
         // git reads config and hooks from the directory named in commondir.
-        if g.join("commondir").exists() {
+        if !has_own_commondir(&g) && exists_or_link(&g.join("commondir")) {
             warn(format!(
                 "{shown}/commondir exists; git on the host reads config and hooks from the directory it names. Check it before using git there"
+            ));
+        } else if git_protected && !protected("paddock.git-commondir") {
+            warn(format!(
+                "{shown}/commondir is not mounted read-only in '{name}' (created by an older paddock?); run 'paddock recreate {name}', or the agent can make git on the host read config and hooks from another directory"
             ));
         }
         // Submodule repositories keep their own config and hooks here.

@@ -56,7 +56,38 @@ proxy_denied() { [[ $(connect_code "$1" "$2") == 403 ]]; }
 # paddock's own verdict for the most recent request to a domain.
 verdict() { pd logs "$1" | awk -v d="$2" '$4 == d":443" || $4 == d":80" { v = $2 } END { print v }'; }
 started_at() { podman inspect --format '{{.State.StartedAt}}' "$1"; }
-retry() { local n=$1; shift; local i; for ((i = 0; i < n; i++)); do "$@" && return 0; sleep 1; done; return 1; }
+# Nothing here waits for some time, but for what tells that something happened.
+# Seconds after which a test that would hang fails:
+LIMIT=60
+# domains INSTANCE ARGS...: changes the allowlist and waits until the proxy, which
+# only gets a signal, logs that it listens again. That comes after it has read it.
+domains() {
+  local i=$1 since log follower rc
+  since=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
+  pd domains "$@" || return
+  exec {log}< <(exec timeout "$LIMIT" podman logs --follow --since "$since" "pd-$i-proxy" 2>&1)
+  follower=$!
+  grep -qm1 'Accepting SSL bumped HTTP Socket connections at' <&"$log"; rc=$?
+  kill "$follower" 2>/dev/null; exec {log}<&-
+  return "$rc"
+}
+# session_start INSTANCE [setsid]: opens a shell in the background, as $session, and
+# waits until it runs. It gets what is written to $to.
+session_start() {
+  local dir answer
+  dir=$(mktemp -d) && mkfifo "$dir/in" "$dir/out" || return
+  exec {to}<>"$dir/in" {from}<>"$dir/out"
+  rm -rf "$dir"
+  ${2-} "$PADDOCK" shell "$1" <&"$to" >&"$from" 2>/dev/null {to}<&- {from}<&- &
+  session=$!
+  echo 'echo ready' >&"$to"
+  read -r -t "$LIMIT" answer <&"$from" && [[ $answer == ready ]]
+}
+# Waits until the shell of session_start has ended.
+session_end() {
+  wait "$session"
+  exec {to}>&- {from}<&-
+}
 labelled_objects() {
   podman ps -a -q --filter "label=paddock.instance=$1"
   podman volume ls -q --filter "label=paddock.instance=$1"
@@ -147,6 +178,8 @@ check "node fetch() goes through the proxy" \
   ax "$T1" node -e "fetch('https://api.anthropic.com').then(() => process.exit(0), () => process.exit(1))"
 check "plain http://$DENIED is denied (403)" test "$(http_code "$T1" "http://$DENIED")" = 403
 check "allowlisted domain on a non-443 port is denied" proxy_denied "$T1" https://api.anthropic.com:8443
+check_not "an allowed host is not reached under another name (SNI)" \
+  ax "$T1" curl -sk -m 10 -o /dev/null --connect-to "$DENIED:443:api.anthropic.com:443" "https://$DENIED"
 check "proxy log records the denial" test "$(verdict "$T1" "$DENIED")" = DENIED
 
 section "3. no route around the proxy"
@@ -166,30 +199,29 @@ for ip in $EXT_GW $HOST_IP 192.168.1.1; do
   check "https://$ip/ via proxy denied (403)" proxy_denied "$T1" "https://$ip/"
 done
 # Even an allowlisted *name* is denied when it resolves to a private/host address.
-pd domains "$T1" add host.containers.internal >/dev/null 2>&1
-sleep 1
+domains "$T1" add host.containers.internal >/dev/null 2>&1
 check "allowlisted host.containers.internal ($HOST_IP) still denied" \
   test "$(http_code "$T1" "http://host.containers.internal/")" = 403
 check "... and the denial came from paddock's proxy" \
   test "$(verdict "$T1" host.containers.internal)" = DENIED
-pd domains "$T1" rm host.containers.internal >/dev/null 2>&1
+domains "$T1" rm host.containers.internal >/dev/null 2>&1
 if [[ $PUBLIC_DNS == 1 ]]; then
-  pd domains "$T1" add .nip.io >/dev/null 2>&1; sleep 1
+  domains "$T1" add .nip.io >/dev/null 2>&1
   code=$(http_code "$T1" "http://192-168-1-1.nip.io/")
   if [[ $code == 403 && $(verdict "$T1" 192-168-1-1.nip.io) == DENIED ]]; then pass "allowlisted 192-168-1-1.nip.io (-> 192.168.1.1) denied"
   elif [[ $code == 503 ]]; then skip "nip.io did not resolve (no public DNS?)"
   else fail "allowlisted 192-168-1-1.nip.io (-> 192.168.1.1) not denied (got $code)"; fi
-  pd domains "$T1" rm .nip.io >/dev/null 2>&1
+  domains "$T1" rm .nip.io >/dev/null 2>&1
 else
   skip "public-DNS private-IP check (PD_TEST_PUBLIC_DNS=0)"
 fi
 
 section "5. live allowlist changes"
 A0=$(started_at "pd-$T1-agent"); P0=$(started_at "pd-$T1-proxy")
-check "domains add $DENIED" pd domains "$T1" add "$DENIED"
-check "https://$DENIED now gets an HTTP response" retry 10 got_response "$T1" "https://$DENIED"
-check "domains rm $DENIED" pd domains "$T1" rm "$DENIED"
-check "https://$DENIED denied again" retry 10 proxy_denied "$T1" "https://$DENIED"
+check "domains add $DENIED" domains "$T1" add "$DENIED"
+check "https://$DENIED now gets an HTTP response" got_response "$T1" "https://$DENIED"
+check "domains rm $DENIED" domains "$T1" rm "$DENIED"
+check "https://$DENIED denied again" proxy_denied "$T1" "https://$DENIED"
 check "agent container was not restarted" test "$(started_at "pd-$T1-agent")" = "$A0"
 check "proxy container was not restarted" test "$(started_at "pd-$T1-proxy")" = "$P0"
 check "logs -n 1 prints one line" test "$(pd logs "$T1" -n 1 | wc -l)" -eq 1
@@ -318,9 +350,7 @@ else
   check_not "agent cannot move hooks aside" ax t3 mv /workspace/.git/hooks /workspace/.git/hooks-old
   check ".git/config unchanged on the host" test "$(sha256sum <"$WS3/.git/config")" = "$cfg_sum"
   check_not "no hooks on the host" test -e "$WS3/.git/hooks/pre-commit"
-  ax t3 touch /workspace/.git/commondir
-  check "stop warns about .git/commondir" bash -c "'$PADDOCK' stop t3 2>&1 | grep -q commondir"
-  rm -f "$WS3/.git/commondir"
+  check "stop does not warn about its own .git/commondir" bash -c "! '$PADDOCK' stop t3 2>&1 | grep -q commondir"
   check "stop does not warn about nested repositories yet" bash -c "! '$PADDOCK' stop t3 2>&1 | grep -q 'nested git'"
   pd start t3 >/dev/null 2>&1
   ax t3 git -C /workspace init -q sub >/dev/null 2>&1
@@ -333,6 +363,8 @@ else
   pd start t3 >/dev/null 2>&1
   check_not "agent cannot write .git/info/exclude" ax t3 sh -c 'echo f >> /workspace/.git/info/exclude'
   check_not "agent cannot create .git/info/grafts" ax t3 touch /workspace/.git/info/grafts
+  check_not "agent cannot write .git/commondir" ax t3 sh -c 'echo evil > /workspace/.git/commondir'
+  check_not "agent cannot replace .git/commondir" ax t3 sh -c 'echo evil > /tmp/c && mv -f /tmp/c /workspace/.git/commondir'
   check_not "agent cannot move .git/info aside" ax t3 mv /workspace/.git/info /workspace/.git/info-old
   check "agent can still gc, without errors" bash -c "test -z \"\$(podman exec pd-t3-agent git -C /workspace gc -q 2>&1)\""
   check "check finds nothing in a clean repository" pd check t3
@@ -470,34 +502,28 @@ check "shell starts t3 and stops it when it ends" bash -c "'$PADDOCK' shell t3 <
 check "attach runs the tool" pd attach t3 -- --version
 check "... and stops t3 again" stopped t3
 check "the tool's exit status is passed on" bash -c "'$PADDOCK' shell t3 <<<'exit 7'; test \$? -eq 7"
-(sleep 20 | pd shell t3 >/dev/null 2>&1) &
-first=$!
-check "first session started t3" retry 20 running t3
+check "a first session starts" session_start t3
+check "... and t3 with it" running t3
 check "a second session ends" bash -c "'$PADDOCK' shell t3 </dev/null"
 check "... and leaves t3 running for the first" running t3
-wait "$first"
+echo exit >&"$to"
+check "the first session ends" session_end
 check "the last session stops t3" stopped t3
 check "start t3" pd start t3
 check "a session ends" bash -c "'$PADDOCK' shell t3 </dev/null"
 check "... and t3 keeps running (started with start)" running t3
 # A hangup (terminal closed) ends the session's processes in the agent.
-fifo=$(mktemp -u); mkfifo "$fifo"; exec 7<>"$fifo"
-setsid "$PADDOCK" shell t3 <"$fifo" >/dev/null 2>&1 &
-hup=$!
-check "a session's shell runs in the agent" retry 20 has_session_procs t3
-kill -HUP -- "-$hup" 2>/dev/null
-check "a hangup ends the session" retry 20 bash -c "! kill -0 $hup 2>/dev/null"
+check "a session starts" session_start t3 setsid
+check "... and its shell runs in the agent" has_session_procs t3
+kill -HUP -- "-$session" 2>/dev/null
+check "a hangup ends the session" session_end
 check_not "... and its processes in the agent" has_session_procs t3
 check "... and t3 keeps running (started with start)" running t3
-exec 7>&-; rm -f "$fifo"
 check "stop t3" pd stop t3
-mkfifo "$fifo"; exec 7<>"$fifo"
-setsid "$PADDOCK" shell t3 <"$fifo" >/dev/null 2>&1 &
-hup=$!
-check "shell started t3" retry 20 running t3
-kill -HUP -- "-$hup" 2>/dev/null
-check "a hangup of the last session stops t3" retry 20 bash -c "$(declare -f running stopped); stopped t3"
-exec 7>&-; rm -f "$fifo"
+check "a session starts t3" session_start t3 setsid
+kill -HUP -- "-$session" 2>/dev/null
+check "a hangup ends the session" session_end
+check "... and the last one stops t3" stopped t3
 others=$(other_instances "$T2" t3 | paste -sd' ')
 if [[ -n $others ]]; then
   skip "stop --all: other paddock instances exist ($others)"

@@ -56,8 +56,10 @@ pub struct ProtectPath {
     pub is_dir: bool,
 }
 
+/// The path in variable `name`. A relative one is ignored, as the XDG
+/// specification demands: in a workspace it would lead to files of the agent.
 fn env_path(name: &str) -> Option<PathBuf> {
-    env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
+    env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute())
 }
 
 pub fn exe_dir() -> Option<PathBuf> {
@@ -146,7 +148,12 @@ impl Ctx {
     /// Finds the directories. Creates and checks nothing, so `data_dir` may
     /// be missing and `config` is not loaded.
     pub fn locate() -> Res<Self> {
-        let Some(home) = env_path("HOME") else { die!("HOME is not set") };
+        let Some(home) = env_path("HOME") else { die!("HOME is not set to an absolute path") };
+        if env::var_os("PADDOCK_DATA_DIR")
+            .is_some_and(|d| !d.is_empty() && Path::new(&d).is_relative())
+        {
+            die!("PADDOCK_DATA_DIR must be an absolute path");
+        }
         let config_dir =
             env_path("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config")).join("paddock");
         Ok(Ctx {

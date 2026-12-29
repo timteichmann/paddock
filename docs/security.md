@@ -6,7 +6,7 @@ other tools on a workspace the agent can write to.
 ## Isolation
 
 - **Filesystem:** only the workspace is bind-mounted (`/workspace`), with
-  `.git/config`, `.git/hooks` and `.git/info` read-only (see [Git](#git)), and the tool's
+  `.git/config`, `.git/hooks`, `.git/info` and `.git/commondir` read-only (see [Git](#git)), and the tool's
   project settings read-only (see
   [Tool settings in the workspace](#tool-settings-in-the-workspace)). Home is a
   per-instance named volume, so one instance cannot plant hooks or settings in
@@ -23,7 +23,10 @@ other tools on a workspace the agent can write to.
   (`dstdomain -n`, no reverse DNS); `CONNECT` only to 443; plain HTTP only to
   port 80; destinations that resolve to loopback, RFC 1918, CGNAT, link-local,
   documentation/benchmark ranges, multicast, and IPv6 ULA/link-local/mapped/NAT64
-  are denied even when the name is allowlisted. No TLS interception.
+  are denied even when the name is allowlisted. The name in the TLS connection has to be
+  allowlisted too: Squid reads it and passes the connection on unchanged. No TLS
+  interception; the certificate in `proxy/tls.pem` is only there because Squid
+  demands one, and nothing trusts it.
 - **Hardening:** both containers run with `--cap-drop=ALL`, `no-new-privileges`,
   pids/memory/cpu limits, no `--privileged`, no devices, and no host network,
   PID or IPC namespaces. The proxy runs as an unprivileged user on a read-only
@@ -33,6 +36,10 @@ other tools on a workspace the agent can write to.
 
 - Exfiltration to allowlisted domains is possible (non-goal). Allowlisting a broad
   domain such as `.githubusercontent.com` or `.amazonaws.com` widens it a lot.
+- Many sites share the servers of a CDN. The proxy ends a TLS connection that asks an
+  allowed host for a name (SNI) that is not allowed. It cannot see more without
+  intercepting TLS: a connection that names no site or hides the name (ECH), or a
+  `Host` header inside that names another one. Most CDNs refuse these, but not all.
 - If the host has a **public** IP and an allowlisted name resolves to it, the
   proxy will connect to it. Private and host-internal addresses are blocked.
 - Squid resolves a name once for the policy check and reuses that answer to
@@ -42,6 +49,10 @@ other tools on a workspace the agent can write to.
   settings and the like run with your full permissions there.
 - The TUI can open a shell of the host next to the agent (`split_width`). The agent
   cannot reach it or its tmux, but what you type there runs with your permissions.
+  The workspace is checked when you go to that shell, not while you stay in it: with a
+  prompt that shows the git status, what the agent plants meanwhile (see
+  [nested repositories](#git)) can run at the next prompt. Go back to the agent's
+  pane when you are done, or set `split_width=` to have no such shell.
 - Kernel and Podman escapes are out of scope; use a VM for untrusted code.
 
 ## Workspace paths
@@ -58,10 +69,15 @@ other tools on a workspace the agent can write to.
 - another instance's workspace (two instances may share the same
   workspace; on SELinux hosts this needs `relabel=z`)
 
-The workspace is checked again before its containers are created or started:
-if it now resolves to a different path, e.g. because a directory in the path
+All but Podman's storage is checked again before the containers are created or
+started, and by `check` and the TUI's attach. So an instance of an older paddock whose
+workspace is no longer allowed does not start: remove it and create it elsewhere.
+Also, if the workspace now resolves to a different path, e.g. because a directory in the path
 was replaced by a symlink, paddock refuses to start. Filesystems mounted below
-the workspace are not visible in the instance.
+the workspace are not visible in the instance. It also refuses if `.git`, or
+another path in the workspace that is mounted on its own, was replaced by a
+symlink. The agent of another instance with the same workspace could do that,
+if that instance was created before the path existed or for another tool.
 
 ## Git
 
@@ -83,9 +99,11 @@ instance. A `.git` file (worktree, submodule) is mounted read-only as a whole.
 
 - If the repository is created after the instance (`git init` or `git clone`
   inside it), run `paddock recreate <name>`; `start` and `stop` remind you.
-- `.git/commondir` makes git read config and hooks from another directory.
-  paddock cannot prevent the agent from creating it, so `start` and `stop`
-  warn when it exists.
+- `.git/commondir` makes git read config and hooks from another directory. So
+  that the agent cannot create it, paddock creates it with the content `.`,
+  which names `.git` itself and changes nothing for git, and mounts it
+  read-only. `start` and `stop` warn if it names another directory. It stays
+  after `paddock rm`; you can delete it then.
 - Changes you make to `.git/config` on the host (e.g. `git remote add`) are
   visible in the instance after `paddock recreate <name>`.
 - With `extensions.worktreeConfig` set, `.git/config.worktree` is mounted

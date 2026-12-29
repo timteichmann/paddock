@@ -252,6 +252,8 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>, mouse: bool) -> Res<
                 wake.iter().for_each(|w| w.send(()).unwrap_or_default());
             }
             Some(Action::Run(args)) => {
+                // Shows that it runs, even if it ends at once.
+                terminal.draw(|f| view::draw(f, &mut app))?;
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 if let Err(e) = worker::run_command(&args, tx.clone()) {
                     app.busy = None;

@@ -73,7 +73,7 @@ each. In scripts and pipes, `paddock` without a command prints the help.
 
 ### A shell of the host next to the agent
 
-If tmux 3.2 or newer is installed, `Enter` and `Y` run the agent in tmux. When the terminal
+If tmux 3.3 or newer is installed, `Enter` and `Y` run the agent in tmux. When the terminal
 has at least 160 columns, or as soon as you enlarge it to that, a shell of the host opens in
 the workspace, to the right of the agent: for `git push`, tests and the like. `split_width`
 in `~/.config/paddock/config` sets the number of columns; empty turns tmux and the shell
@@ -86,10 +86,12 @@ off. `paddock attach` never uses them.
 | `F8` | close the session: ends the agent and returns to the TUI, after a question |
 | `F12` | the prefix for the other keys of tmux: `F12` `[` scrolls, `q` ends that |
 
-- The right pane is **not** in the sandbox. It is marked `HOST` in red, and so is every pane
-  but that of the agent. See [Security](security.md) before you run what the agent wrote.
+- The right pane is **not** in the sandbox. It is marked `host: <name>` in red, and so is every
+  pane but that of the agent, which is marked `paddock container: <name>` in green. The last line names the active one. See [Security](security.md) before you run what the agent wrote.
 - Each time before the shell opens, the workspace is checked (as with `c`). If there are
   warnings, the pane shows them and asks first, as a prompt may already run git.
+- The workspace is checked again each time you go to that pane (`F6` or a click), as the agent
+  may have changed it since. New warnings are shown first; anything but `y` goes back.
 - If you make the terminal narrower than `split_width`, only one pane is shown. A shell that
   you left does not open again by itself; press `F6`.
 - When the agent ends, `Enter` returns to the TUI. `F8` needs no `Enter`, unless there are
@@ -98,6 +100,9 @@ off. `paddock attach` never uses them.
 - With the mouse on, hold `Shift` to mark text as the terminal does. Copying in Claude Code
   itself needs a tmux that has the option `get-clipboard`; with an older one, the agent
   cannot set the clipboard.
+- Paste with the terminal (`Ctrl-Shift-V`, or the middle button while you hold `Shift`).
+  tmux's own ways to paste and its menu on the right button are off: the agent can fill
+  tmux's buffer, and a line end in it could run a command in the host's shell.
 - Relative entries of `PATH`, such as `.`, are left out there, as the agent could put
   programs into the workspace.
 - paddock's tmux is separate from yours and ignores `~/.tmux.conf`. To change it, copy
@@ -171,7 +176,7 @@ after removal it prints the manual clean-up commands.
 
 ### Data directory
 
-paddock looks for the data directory in `$PADDOCK_DATA_DIR`, then `share/` next
+paddock looks for the data directory in `$PADDOCK_DATA_DIR` (an absolute path), then `share/` next
 to the (symlink-resolved) program, then `<prefix>/share/paddock` for a program in
 `<prefix>/bin`, then `share/` of the checkout for `target/release/paddock`, then `~/.local/share/paddock`, `/usr/local/share/paddock` and
 `/usr/share/paddock`. Running `target/release/paddock` from a checkout uses the

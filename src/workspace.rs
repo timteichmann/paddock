@@ -15,7 +15,7 @@ use crate::ui::{Context, Res};
 
 /// Where tmux puts its sockets: in $TMUX_TMPDIR, or in /tmp if that is unset or
 /// does not exist. Who can reach one can type into the panes.
-pub fn tmux_dirs() -> Vec<PathBuf> {
+fn tmux_dirs() -> Vec<PathBuf> {
     let set = env::var_os("TMUX_TMPDIR").filter(|v| !v.is_empty()).map(PathBuf::from);
     let name = format!("tmux-{}", sys::euid());
     set.into_iter().chain(["/tmp".into()]).map(|d| d.join(&name)).collect()
@@ -131,6 +131,9 @@ impl Instance<'_> {
                 real.display()
             );
         }
+        // Again: an older paddock may have allowed more, and what is forbidden
+        // depends on the environment.
+        self.ctx.check_workspace_path(&ws, &[])?;
         self.check_workspace_overlap(&ws)?;
         Ok(ws)
     }

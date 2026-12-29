@@ -23,6 +23,7 @@ jobs:
       github.event_name == 'pull_request' && github.base_ref == 'main' &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: write
       actions: write
@@ -55,6 +56,7 @@ jobs:
     needs: bump
     if: ${{ !cancelled() && needs.bump.outputs.moved != 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - run: shellcheck install.sh packaging/bump-version.sh completions/paddock.bash tests/*.sh tests/podman-stub
@@ -66,11 +68,16 @@ jobs:
       - run: tests/scenarios.sh
       - run: sudo apt-get update && sudo apt-get install -y tmux
       - run: tests/tui.py
+      # In Arch, as the proxy image has its Squid.
+      - run: >-
+          docker run --rm -v "$PWD:/w:ro" docker.io/library/archlinux:latest bash -c
+          'pacman -Syu --noconfirm --needed squid openssl curl python >/dev/null && useradd u && runuser -u u /w/tests/proxy.py'
 
   install:
     needs: bump
     if: ${{ !cancelled() && needs.bump.outputs.moved != 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -93,6 +100,7 @@ jobs:
   acceptance:
     if: github.event_name == 'workflow_dispatch' && inputs.acceptance
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - run: cargo build --release --locked
