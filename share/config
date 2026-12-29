@@ -13,3 +13,8 @@ relabel=
 # Stop an instance that attach or shell started when its last session ends
 # (yes/no). An instance started with `paddock start` keeps running.
 stop_on_exit=yes
+# Show the horse in the TUI (yes/no).
+mascot=yes
+# Use the mouse in the TUI (yes/no). The terminal then marks text only while
+# Shift is held.
+mouse=yes

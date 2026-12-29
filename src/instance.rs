@@ -225,6 +225,8 @@ impl Instance<'_> {
             "--label",
             &format!("paddock.tool={}", tool.name),
             "--label",
+            &format!("paddock.tool-version={}", ctx.tool_version(&tool.name).unwrap_or_default()),
+            "--label",
             &format!("paddock.packages={packages}"),
             "--label",
             &format!("paddock.settings={settings}"),
@@ -368,12 +370,31 @@ impl Instance<'_> {
     /// containers were created.
     fn changed_warning(&self, what: &str, now: Vec<String>) {
         let label = podman::object_label(&self.agent(), &format!("paddock.{what}"));
-        // Sorted here: the Bash version of paddock sorted by locale.
-        let mut then: Vec<&str> = label.split(',').filter(|s| !s.is_empty()).collect();
-        then.sort_unstable();
-        if then != now {
+        if differs(&label, &now) {
             warn!("the {what} of '{0}' changed; run 'paddock recreate {0}' to use them", self.name);
         }
+    }
+
+    /// What changed since agent container `c` was created and takes effect
+    /// with the next recreate.
+    pub fn outdated(&self, c: &podman::Container) -> Vec<&'static str> {
+        let label = |l: &str| c.labels.get(l).map_or("", String::as_str);
+        let mut found = Vec::new();
+        for (what, now) in [("packages", self.packages()), ("settings", self.settings())] {
+            if now.is_ok_and(|now| differs(label(&format!("paddock.{what}")), &now)) {
+                found.push(what);
+            }
+        }
+        let tool = self.tool_name().unwrap_or_default();
+        // Containers of an older paddock have no such label, but those without
+        // packages run the tool's image itself.
+        let then = c.labels.get("paddock.tool-version").map(String::as_str).or_else(|| {
+            c.image.strip_prefix(image::PREFIX)?.strip_prefix(&tool)?.strip_prefix(':')
+        });
+        if then.is_some_and(|v| self.ctx.tool_version(&tool).is_some_and(|now| now != v)) {
+            found.push("version");
+        }
+        found
     }
 
     /// Marks the instance to keep running after its last session.
@@ -401,6 +422,14 @@ impl Instance<'_> {
         self.git_warnings(ws, warn);
         self.protect_check(&self.load_tool()?, ws, true, warn)
     }
+}
+
+/// True if a comma-separated label does not hold the sorted list `now`.
+fn differs(label: &str, now: &[String]) -> bool {
+    // Sorted here: the Bash version of paddock sorted by locale.
+    let mut then: Vec<&str> = label.split(',').filter(|s| !s.is_empty()).collect();
+    then.sort_unstable();
+    then != now
 }
 
 #[cfg(test)]

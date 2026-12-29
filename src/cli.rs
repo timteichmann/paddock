@@ -5,6 +5,7 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io::{IsTerminal, stdin, stdout};
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -36,7 +37,13 @@ fn text(a: &OsString) -> String {
 }
 
 fn run(mut args: Vec<OsString>) -> Res<i32> {
-    let cmd = if args.is_empty() { "help".into() } else { text(&args.remove(0)) };
+    let cmd = if !args.is_empty() {
+        text(&args.remove(0))
+    } else if cfg!(feature = "tui") && stdin().is_terminal() && stdout().is_terminal() {
+        "tui".into()
+    } else {
+        "help".into()
+    };
     let words: Vec<String> = args.iter().map(text).collect();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     match cmd.as_str() {
@@ -710,7 +717,8 @@ Usage: paddock <command> [args]
   rm <name> [--force]                                 remove instance (workspace kept)
   recreate <name> | --all                             recreate containers (e.g. after build)
   list                                                list instances
-  tui                                                 instances and proxy log on one screen
+  tui                                                 instances and proxy log on one screen;
+                                                      also without a command, on a terminal
   domains <name> list|add|rm|edit [domain...]         manage the instance allowlist
   packages <name> list|add|rm|edit [package...]       manage the instance's extra packages
   settings <name> list|on|off [setting...]            turn tool settings on or off (e.g. remote-control)

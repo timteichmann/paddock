@@ -108,7 +108,7 @@ fi
   || die "run install.sh from a paddock checkout ($SRC has no share/)"
 find_built
 
-install -d -m 0755 "$(dirname "$bin")" "$doc" "$(dirname "$comp")"
+install -d -m 0755 "$(dirname "$bin")" "$doc/docs" "$(dirname "$comp")"
 install -m 0755 "$built" "$bin"
 install -m 0644 "$SRC/completions/paddock.bash" "$comp"
 
@@ -124,6 +124,7 @@ fi
   find . -type f -print0 | while IFS= read -r -d '' f; do install -m 0644 "$f" "$data/$f"; done
 )
 install -m 0644 "$SRC/README.md" "$SRC/LICENSE" "$doc/"
+install -m 0644 "$SRC"/docs/* "$doc/docs/"
 
 say "installed $bin"
 say "installed $data"

@@ -4,68 +4,162 @@
 //! State of the TUI and what the keys do. No I/O here: a key can result in an
 //! `Action`, which the main loop carries out.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::time::Duration;
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::layout::{Position, Rect};
 use ratatui::widgets::{ListState, TableState};
 
+use super::form::{Form, Outcome, Place, Tool};
+use super::mascot::{Mascot, Pose};
 use crate::config::Summary;
 use crate::domains::covering;
-use crate::proxy::Access;
-use crate::validate::normalize_domain;
+use crate::proxy::{Access, Source};
+use crate::ui::Res;
+use crate::validate::{check_package, normalize_domain};
 
 /// Requests kept of a proxy log.
 const MAX_LOG: usize = 2000;
 const MAX_MESSAGES: usize = 500;
+/// Title of the question whether to create an instance.
+const CREATE: &str = "create";
 
 pub struct Row {
     pub summary: Summary,
     /// State of the proxy container.
     pub proxy: String,
-    /// Domains the instance may reach, from all sources.
-    pub allowlist: Vec<String>,
+    /// Domains the instance may reach, and where each entry comes from.
+    pub allowlist: Vec<(Source, String)>,
+    pub packages: Vec<String>,
+    /// Settings its tool offers, and those that are on.
+    pub settings: Vec<Setting>,
+    /// What `attach --yolo` adds to the tool's command; empty if it has none.
+    pub yolo_args: String,
+    /// What changed since the containers were created, for a recreate.
+    pub outdated: Vec<&'static str>,
+}
+
+pub struct Setting {
+    pub name: String,
+    pub description: String,
+    pub on: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Focus {
     Instances,
+    /// The pane below.
+    Lower,
+}
+
+/// What the pane below shows of the selected instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pane {
     Log,
+    Allowlist,
+    Packages,
+    Settings,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Dialog {
     Help,
+    /// The form for a new instance, `App::form`.
+    Create,
     /// All messages, scrolled up by this many lines.
     Messages(u16),
-    Stop(String),
-    Allow {
-        instance: String,
-        host: String,
+    Ask(Question),
+    /// Removing an instance needs its name typed.
+    Remove {
+        name: String,
+        typed: String,
     },
+    /// Domains or packages to add, separated by blanks or commas.
+    Add {
+        pane: Pane,
+        instance: String,
+        typed: String,
+        error: String,
+    },
+}
+
+/// Asked before anything happens, so that a key pressed by accident does
+/// nothing. n and Esc are the answer no.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    pub title: &'static str,
+    pub text: String,
+    /// Key, what it means and what it does.
+    pub choices: Vec<(char, String, Action)>,
+    /// What Enter answers, an index of `choices`; the one after them is no.
+    pub selected: usize,
+}
+
+impl Question {
+    /// No is selected, so that two keys pressed by accident do nothing either.
+    fn new(title: &'static str, text: String, choices: Vec<(char, String, Action)>) -> Self {
+        Question { title, text, selected: choices.len(), choices }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Quit,
-    Attach(String),
+    /// Run paddock with these arguments (attach or shell, instance, ...) on
+    /// the terminal.
+    Session(Vec<String>),
     /// Run paddock with these arguments in the background.
     Run(Vec<String>),
 }
 
+/// What is at some place of the screen, for the mouse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Pane(Focus),
+    /// An instance, by its row.
+    Instance(usize),
+    /// A line of the pane below, by its index in the list or in the log.
+    Entry(usize),
+    /// An answer of a question; the one after the last is no.
+    Answer(usize),
+    /// A field of the form.
+    Field(usize),
+    /// Text that stands for a key.
+    Key(KeyCode),
+}
+
 pub struct App {
     pub rows: Vec<Row>,
+    /// Bytes each instance takes on disk, as far as known.
+    pub sizes: HashMap<String, u64>,
     /// False until the instances were listed once.
     pub loaded: bool,
     pub focus: Focus,
     pub dialog: Option<Dialog>,
+    /// Kept until the instance is created, so that nothing is typed twice.
+    pub form: Option<Form>,
+    /// Tools an instance can be created with.
+    pub tools: Vec<Tool>,
+    pub place: Place,
     pub messages: Vec<String>,
     /// The command that runs in the background.
     pub busy: Option<String>,
     /// Leave once the background command ends.
     pub quitting: bool,
     pub denied_only: bool,
+    pub pane: Pane,
+    /// Selection in the pane, unless that is the log.
+    pub pane_state: ListState,
     pub table: TableState,
     pub list: ListState,
+    /// None if it is turned off.
+    pub mascot: Option<Mascot>,
+    pub pose: Option<Pose>,
+    /// Set by drawing; later ones are on top.
+    pub targets: Vec<(Rect, Target)>,
     log: VecDeque<(u64, Access)>,
     next_entry: u64,
     /// Selected request; None follows the end of the log.
@@ -73,25 +167,37 @@ pub struct App {
     /// Name of the selected instance, which stays selected when others come
     /// and go.
     selected: Option<String>,
+    /// A new instance, selected once it is listed.
+    select_next: Option<String>,
 }
 
 impl App {
     pub fn new() -> Self {
         App {
             rows: Vec::new(),
+            sizes: HashMap::new(),
             loaded: false,
             focus: Focus::Instances,
             dialog: None,
+            form: None,
+            tools: Vec::new(),
+            place: Place::default(),
             messages: Vec::new(),
             busy: None,
             quitting: false,
             denied_only: false,
+            pane: Pane::Log,
+            pane_state: ListState::default(),
             table: TableState::default(),
             list: ListState::default(),
+            mascot: None,
+            pose: None,
+            targets: Vec::new(),
             log: VecDeque::new(),
             next_entry: 0,
             cursor: None,
             selected: None,
+            select_next: None,
         }
     }
 
@@ -104,11 +210,17 @@ impl App {
         let old = self.table.selected().unwrap_or(0);
         self.rows = rows;
         self.loaded = true;
+        let new = |n: &mut String| self.rows.iter().position(|r| r.summary.name == *n);
+        if let Some(i) = self.select_next.as_mut().and_then(new) {
+            self.select_next = None;
+            self.select(i);
+        }
         if self.row().is_none() {
             self.selected = None;
             self.select(old);
         }
         self.sync_table();
+        self.sync_pane(0);
     }
 
     fn sync_table(&mut self) {
@@ -120,6 +232,28 @@ impl App {
         let row = self.rows.get(i.min(self.rows.len().saturating_sub(1)));
         self.selected = row.map(|r| r.summary.name.clone());
         self.sync_table();
+        self.pane_state = ListState::default();
+        self.sync_pane(0);
+    }
+
+    /// Moves the selection in the pane, and keeps it within the list.
+    fn sync_pane(&mut self, by: isize) {
+        let len = self.row().map_or(0, |r| match self.pane {
+            Pane::Log => 0,
+            Pane::Allowlist => r.allowlist.len(),
+            Pane::Packages => r.packages.len(),
+            Pane::Settings => r.settings.len(),
+        });
+        let i = self.pane_state.selected().unwrap_or(0).saturating_add_signed(by);
+        self.pane_state.select(len.checked_sub(1).map(|last| i.min(last)));
+    }
+
+    /// Shows `pane`, or the log again if it is shown already.
+    fn show(&mut self, pane: Pane) {
+        self.pane = if self.pane == pane { Pane::Log } else { pane };
+        self.focus = if self.pane == Pane::Log { Focus::Instances } else { Focus::Lower };
+        self.pane_state = ListState::default();
+        self.sync_pane(0);
     }
 
     pub fn message(&mut self, m: impl Into<String>) {
@@ -128,14 +262,26 @@ impl App {
         self.messages.drain(..extra);
     }
 
+    /// Moves the mascot to its pose at `now`, the time since the epoch. True
+    /// if that changed.
+    pub fn animate(&mut self, now: Duration) -> bool {
+        // Without instances it is awake, to welcome the user.
+        let stopped =
+            self.row().is_some_and(|r| !matches!(r.summary.state.as_str(), "running" | "partial"));
+        let pose = self.mascot.as_ref().map(|m| m.pose(stopped, now));
+        std::mem::replace(&mut self.pose, pose) != pose
+    }
+
     // ---------------------------------------------------------------- log --
 
     pub fn clear_log(&mut self) {
         self.log.clear();
+        self.mascot.iter_mut().for_each(Mascot::reset);
         self.cursor = None;
     }
 
     pub fn add_access(&mut self, a: Access) {
+        self.mascot.iter_mut().for_each(|m| m.request(&a));
         if self.log.len() == MAX_LOG {
             self.log.pop_front();
         }
@@ -178,17 +324,90 @@ impl App {
             return (k.code == KeyCode::Char('c')).then_some(Action::Quit);
         }
         if let Some(d) = self.dialog.take() {
-            return self.dialog_key(d, k.code);
+            self.dialog_key(d, k.code)
+        } else {
+            self.main_key(k.code);
+            None
         }
-        match k.code {
-            KeyCode::Char('q') if self.busy.is_some() => self.quitting = true,
-            KeyCode::Char('q') => return Some(Action::Quit),
+    }
+
+    /// A click selects what it hits, or answers a question. The wheel scrolls.
+    pub fn mouse(&mut self, m: MouseEvent) -> Option<Action> {
+        let at = Position::new(m.column, m.row);
+        let target = self.targets.iter().rev().find(|(r, _)| r.contains(at)).map(|(_, t)| *t);
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left) => self.click(target),
+            MouseEventKind::ScrollUp => self.scroll(at, -1),
+            MouseEventKind::ScrollDown => self.scroll(at, 1),
+            _ => None,
+        }
+    }
+
+    fn click(&mut self, target: Option<Target>) -> Option<Action> {
+        match target {
+            Some(Target::Key(k)) => return self.key(k.into()),
+            Some(Target::Answer(i)) => match self.dialog.take() {
+                Some(Dialog::Ask(q)) => return self.answer(q, i),
+                d => self.dialog = d,
+            },
+            Some(Target::Field(i)) => self.form.iter_mut().for_each(|f| f.focus = i),
+            // These close with any key, so with any click too.
+            _ if matches!(self.dialog, Some(Dialog::Help | Dialog::Messages(_))) => {
+                self.dialog = None;
+            }
+            _ if self.dialog.is_some() => {}
+            Some(Target::Pane(f)) => self.focus = f,
+            Some(Target::Instance(i)) => {
+                self.focus = Focus::Instances;
+                self.select(i);
+            }
+            Some(Target::Entry(i)) => {
+                self.focus = Focus::Lower;
+                if self.pane == Pane::Log {
+                    self.cursor = self.shown().get(i).map(|(n, _)| *n);
+                } else {
+                    self.pane_state.select(Some(i));
+                    self.sync_pane(0);
+                }
+            }
+            None => {}
+        }
+        None
+    }
+
+    fn scroll(&mut self, at: Position, by: isize) -> Option<Action> {
+        match self.dialog {
+            Some(Dialog::Messages(_)) => {
+                let key = if by < 0 { KeyCode::Up } else { KeyCode::Down };
+                return self.key(key.into());
+            }
+            Some(_) => return None,
+            None => {}
+        }
+        let pane = self.targets.iter().find_map(|(r, t)| match t {
+            Target::Pane(f) if r.contains(at) => Some(*f),
+            _ => None,
+        });
+        if let Some(f) = pane {
+            self.focus = f;
+            self.move_by(if f == Focus::Lower { 3 * by } else { by });
+        }
+        None
+    }
+
+    fn main_key(&mut self, key: KeyCode) {
+        match key {
+            KeyCode::Char('q') => {
+                let text = "Quit paddock? Instances keep running.".into();
+                self.ask("quit", text, "quit", Action::Quit);
+            }
+            KeyCode::Char('n') => self.open_form(),
             KeyCode::Char('?') => self.dialog = Some(Dialog::Help),
             KeyCode::Char('m') => self.dialog = Some(Dialog::Messages(0)),
             KeyCode::Tab | KeyCode::BackTab => {
                 self.focus = match self.focus {
-                    Focus::Instances => Focus::Log,
-                    Focus::Log => Focus::Instances,
+                    Focus::Instances => Focus::Lower,
+                    Focus::Lower => Focus::Instances,
                 }
             }
             KeyCode::Up | KeyCode::Char('k') => self.move_by(-1),
@@ -196,28 +415,108 @@ impl App {
             KeyCode::PageUp => self.move_by(-10),
             KeyCode::PageDown => self.move_by(10),
             KeyCode::Home => self.move_by(isize::MIN),
-            KeyCode::End if self.focus == Focus::Log => self.cursor = None,
+            KeyCode::End if self.focus == Focus::Lower && self.pane == Pane::Log => self.cursor = None,
             KeyCode::End => self.move_by(isize::MAX),
-            KeyCode::Char('d') => self.denied_only = !self.denied_only,
-            KeyCode::Char('a') => self.ask_allow(),
-            KeyCode::Enter => return self.name().map(Action::Attach),
+            KeyCode::Char('d') if self.pane == Pane::Log => self.denied_only = !self.denied_only,
+            KeyCode::Char('l') => self.show(Pane::Allowlist),
+            KeyCode::Char('p') => self.show(Pane::Packages),
+            KeyCode::Char('t') => self.show(Pane::Settings),
+            KeyCode::Esc => self.show(Pane::Log),
+            KeyCode::Char('a') => match self.pane {
+                Pane::Log => self.ask_allow(),
+                Pane::Allowlist | Pane::Packages => {
+                    let (typed, error) = Default::default();
+                    let pane = self.pane;
+                    let add = |instance| Dialog::Add { pane, instance, typed, error };
+                    self.dialog = self.name().map(add);
+                }
+                Pane::Settings => {}
+            },
+            KeyCode::Char('-') | KeyCode::Delete => match self.pane {
+                Pane::Allowlist => self.remove_domain(),
+                Pane::Packages => self.remove_package(),
+                Pane::Log | Pane::Settings => {}
+            },
+            KeyCode::Char(' ') if self.pane == Pane::Settings => self.toggle_setting(),
+            KeyCode::Enter => self.ask_about("attach", "Run the tool in", "", &[]),
+            KeyCode::Char('Y') => self.ask_yolo(),
+            KeyCode::Char('b') => self.ask_about("shell", "Open a shell in", "", &[]),
             KeyCode::Char('s') => {
-                let name = self.name()?;
-                return self.run(&["start", &name]);
+                self.ask_about("start", "Start", "It keeps running until you stop it.", &[]);
             }
-            KeyCode::Char('x') => self.dialog = self.name().map(Dialog::Stop),
+            KeyCode::Char('x') => self.ask_about("stop", "Stop", "This ends its sessions.", &[]),
+            KeyCode::Char('c') => {
+                self.ask_about("check", "Check the workspace of", "This changes nothing.", &[]);
+            }
+            KeyCode::Char('r') => self.ask_about(
+                "recreate",
+                "Recreate the containers of",
+                "This ends its sessions and stops it. The workspace and the home volume with the login are kept.",
+                &[],
+            ),
+            KeyCode::Char('D') => {
+                self.dialog = self.name().map(|name| Dialog::Remove { name, typed: String::new() });
+            }
             _ => {}
         }
-        None
     }
 
     fn name(&self) -> Option<String> {
         self.row().map(|r| r.summary.name.clone())
     }
 
+    fn ask(&mut self, title: &'static str, text: String, yes: &str, action: Action) {
+        let choices = vec![('y', format!("yes, {yes}"), action)];
+        self.dialog = Some(Dialog::Ask(Question::new(title, text, choices)));
+    }
+
+    /// Asks whether to run `paddock COMMAND <selected instance> ARGS`: "WHAT
+    /// '<instance>'? NOTE"
+    fn ask_about(&mut self, command: &'static str, what: &str, note: &str, args: &[&str]) {
+        let Some(name) = self.name() else {
+            return;
+        };
+        let text = format!("{what} '{name}'? {note}");
+        let mut command_line = vec![command.to_string(), name];
+        command_line.extend(args.iter().map(|a| a.to_string()));
+        let action = match command {
+            "attach" | "shell" => Action::Session(command_line),
+            _ => Action::Run(command_line),
+        };
+        self.ask(command, text, command, action);
+    }
+
+    fn ask_yolo(&mut self) {
+        match self.row() {
+            Some(r) if r.yolo_args.is_empty() => {
+                let m = format!("tool '{}' has no --yolo mode", r.summary.tool);
+                self.message(m);
+            }
+            _ => self.ask_about(
+                "attach",
+                "Run the tool without its permission prompts in",
+                "It will run commands and edit files in the workspace without asking.",
+                &["--yolo"],
+            ),
+        }
+    }
+
+    /// Does what was confirmed; an action for the main loop is returned.
+    fn perform(&mut self, action: Action) -> Option<Action> {
+        match action {
+            Action::Run(args) => self.run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
+            Action::Quit if self.busy.is_some() => {
+                self.quitting = true;
+                None
+            }
+            a => Some(a),
+        }
+    }
+
     fn move_by(&mut self, by: isize) {
         match self.focus {
-            Focus::Log => self.move_cursor(by),
+            Focus::Lower if self.pane != Pane::Log => self.sync_pane(by),
+            Focus::Lower => self.move_cursor(by),
             Focus::Instances => {
                 self.select(self.table.selected().unwrap_or(0).saturating_add_signed(by));
             }
@@ -232,17 +531,121 @@ impl App {
             (Dialog::Messages(n), KeyCode::Down | KeyCode::Char('j')) => {
                 self.dialog = Some(Dialog::Messages(n.saturating_sub(1)));
             }
-            (Dialog::Stop(name), KeyCode::Char('y')) => return self.run(&["stop", &name]),
-            (Dialog::Allow { instance, host }, KeyCode::Char('y')) => {
-                return self.run(&["domains", &instance, "add", &host]);
+            (Dialog::Ask(q), key) => return self.question_key(q, key),
+            (Dialog::Create, key) => {
+                let form = self.form.as_mut()?;
+                match form.key(key, &self.tools) {
+                    Outcome::Close => {}
+                    Outcome::Stay => self.dialog = Some(Dialog::Create),
+                    Outcome::Submit => self.ask_create(),
+                }
             }
-            (Dialog::Allow { instance, host }, KeyCode::Char('w')) => {
-                return self.run(&["domains", &instance, "add", &format!(".{host}")]);
+            (Dialog::Remove { name, mut typed }, key) => match key {
+                KeyCode::Enter if typed == name => return self.run(&["rm", &name, "--force"]),
+                _ => {
+                    if edit(&mut typed, key) {
+                        self.dialog = Some(Dialog::Remove { name, typed });
+                    }
+                }
+            },
+            (Dialog::Add { pane, instance, typed, .. }, KeyCode::Enter) => {
+                let words = typed.split([' ', ',']).filter(|w| !w.is_empty());
+                let checked: Res<Vec<String>> = words
+                    .map(|w| match pane {
+                        Pane::Packages => check_package(w).map(|()| w.into()),
+                        _ => normalize_domain(w),
+                    })
+                    .collect();
+                let error = match checked {
+                    Ok(l) if !l.is_empty() => {
+                        let what = if pane == Pane::Packages { "packages" } else { "domains" };
+                        let mut args = vec![what, &instance, "add"];
+                        args.extend(l.iter().map(String::as_str));
+                        return self.run(&args);
+                    }
+                    Ok(_) => String::new(),
+                    Err(e) => e.msg.unwrap_or_default(),
+                };
+                self.dialog = Some(Dialog::Add { pane, instance, typed, error });
+            }
+            (Dialog::Add { pane, instance, mut typed, .. }, key) => {
+                if edit(&mut typed, key) {
+                    let error = String::new();
+                    self.dialog = Some(Dialog::Add { pane, instance, typed, error });
+                }
             }
             // Any other key closes the dialog.
             _ => {}
         }
         None
+    }
+
+    fn question_key(&mut self, mut q: Question, key: KeyCode) -> Option<Action> {
+        let no = q.choices.len();
+        let by_letter = q.choices.iter().position(|(k, ..)| key == KeyCode::Char(*k));
+        match key {
+            KeyCode::Enter => {
+                let selected = q.selected;
+                return self.answer(q, selected);
+            }
+            KeyCode::Char('n') | KeyCode::Esc => return self.answer(q, no),
+            _ if by_letter.is_some() => return self.answer(q, by_letter?),
+            KeyCode::Up | KeyCode::Char('k') => q.selected = q.selected.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => q.selected = (q.selected + 1).min(no),
+            // Other keys neither answer nor close it.
+            _ => {}
+        }
+        self.dialog = Some(Dialog::Ask(q));
+        None
+    }
+
+    fn answer(&mut self, mut q: Question, i: usize) -> Option<Action> {
+        if i < q.choices.len() {
+            return self.perform(q.choices.swap_remove(i).2);
+        }
+        if q.title == CREATE {
+            // Back to the form.
+            self.dialog = Some(Dialog::Create);
+        }
+        None
+    }
+
+    fn open_form(&mut self) {
+        let Some(tool) = self.tools.first() else {
+            if self.loaded {
+                self.message("no tool is built yet; run 'paddock build <tool>' first, e.g. 'paddock build claude'");
+            }
+            return;
+        };
+        self.form.get_or_insert_with(|| Form::new(tool, &self.place));
+        self.dialog = Some(Dialog::Create);
+    }
+
+    fn ask_create(&mut self) {
+        let taken: Vec<&str> = self.rows.iter().map(|r| r.summary.name.as_str()).collect();
+        let arguments = |f: &mut Form| f.arguments(&self.tools, &taken, &self.place);
+        let Some(args) = self.form.as_mut().and_then(arguments) else {
+            self.dialog = Some(Dialog::Create);
+            return;
+        };
+        let mut text = format!("Create the {} instance '{}' for {}?", args[1], args[2], args[3]);
+        for option in &args[4..] {
+            text.push_str(&format!("\n{}", option.trim_start_matches('-').replace('=', ": ")));
+        }
+        self.ask(CREATE, text, "create it", Action::Run(args));
+    }
+
+    /// The background command ended. True if paddock should quit now.
+    pub fn finished(&mut self, ok: bool) -> bool {
+        let command = self.busy.take().unwrap_or_default();
+        if ok && command.starts_with("paddock create ") {
+            self.select_next = self.form.take().map(|f| f.fields[1].trim().into());
+        }
+        // `check` fails when it warns, which says enough.
+        if !ok && !command.starts_with("paddock check ") {
+            self.message(format!("error: '{command}' failed"));
+        }
+        self.quitting
     }
 
     /// Runs a command in the background, one at a time.
@@ -256,6 +659,58 @@ impl App {
         self.message(format!("$ {command}"));
         self.busy = Some(command);
         Some(Action::Run(args.iter().map(|a| a.to_string()).collect()))
+    }
+
+    /// Removes the selected entry of the allowlist, if it is the instance's own.
+    fn remove_domain(&mut self) {
+        let Some((row, i)) = self.row().zip(self.pane_state.selected()) else {
+            return;
+        };
+        let Some((source, domain)) = row.allowlist.get(i).cloned() else {
+            return;
+        };
+        let file = match source {
+            Source::Instance => {
+                let text = format!("No longer let '{}' reach {domain}?", row.summary.name);
+                let args = ["domains", &row.summary.name, "rm", &domain].map(String::from);
+                return self.ask("remove a domain", text, "remove it", Action::Run(args.into()));
+            }
+            Source::Tool => format!("tools/{}/domains.txt", row.summary.tool),
+            Source::Base => "domains.txt".into(),
+        };
+        self.message(format!(
+            "{domain} is not from the instance's own list but from {file}, for other instances too; to change that, put your own {file} into the config dir"
+        ));
+    }
+
+    fn remove_package(&mut self) {
+        let Some((row, i)) = self.row().zip(self.pane_state.selected()) else {
+            return;
+        };
+        let (Some(package), name) = (row.packages.get(i), &row.summary.name) else {
+            return;
+        };
+        let text = format!(
+            "Remove the package {package} from '{name}'? This builds its image without it, and takes effect with the next recreate."
+        );
+        let args = ["packages", name, "rm", package].map(String::from);
+        self.ask("remove a package", text, "remove it", Action::Run(args.into()));
+    }
+
+    fn toggle_setting(&mut self) {
+        let Some((row, i)) = self.row().zip(self.pane_state.selected()) else {
+            return;
+        };
+        let (Some(s), name) = (row.settings.get(i), &row.summary.name) else {
+            return;
+        };
+        let to = if s.on { "off" } else { "on" };
+        let text = format!(
+            "Turn {} {to} for '{name}'? It takes effect with the next recreate.\n\n{}: {}",
+            s.name, s.name, s.description
+        );
+        let args = ["settings", name, to, &s.name].map(String::from);
+        self.ask("change a setting", text, &format!("turn it {to}"), Action::Run(args.into()));
     }
 
     /// Asks whether to allow the host of the selected request; while
@@ -280,7 +735,8 @@ impl App {
                 a.port
             ))
         } else {
-            covering(&row.allowlist, &host.to_ascii_lowercase()).map(|by| {
+            let allowed: Vec<String> = row.allowlist.iter().map(|(_, d)| d.clone()).collect();
+            covering(&allowed, &host.to_ascii_lowercase()).map(|by| {
                 format!("is already allowed by {by}; it may have been denied before that, or because it resolves to a private address")
             })
         };
@@ -290,10 +746,34 @@ impl App {
             Some(p) => self.message(format!("{host} {p}")),
             None => {
                 let host = host.to_ascii_lowercase();
-                self.dialog = Some(Dialog::Allow { instance, host });
+                let choice = |key, what: &str, domain: String| {
+                    let args = ["domains", &instance, "add", &domain].map(String::from);
+                    (key, format!("yes, {domain}{what}"), Action::Run(args.into()))
+                };
+                self.dialog = Some(Dialog::Ask(Question::new(
+                    "allow a domain",
+                    format!(
+                        "Let '{instance}' reach {host}? The agent can then also send data to it."
+                    ),
+                    vec![
+                        choice('y', "", host.clone()),
+                        choice('w', " (with all subdomains)", format!(".{host}")),
+                    ],
+                )));
             }
         }
     }
+}
+
+/// Types `key` into a text field. False if it closes the dialog.
+pub fn edit(text: &mut String, key: KeyCode) -> bool {
+    match key {
+        KeyCode::Char(c) if text.len() < 300 => text.push(c),
+        KeyCode::Backspace => drop(text.pop()),
+        KeyCode::Esc => return false,
+        _ => {}
+    }
+    true
 }
 
 #[cfg(test)]
@@ -311,7 +791,13 @@ pub mod tests {
                 workspace: format!("/home/u/src/{name}"),
             },
             proxy: state.into(),
-            allowlist: allowlist.iter().map(|s| s.to_string()).collect(),
+            allowlist: allowlist.iter().map(|s| (Source::Instance, s.to_string())).collect(),
+            packages: vec!["jq".into(), "tree".into()],
+            settings: ["one", "two"]
+                .map(|s| Setting { name: s.into(), description: "does it".into(), on: s == "two" })
+                .into(),
+            yolo_args: "--dangerous".into(),
+            outdated: Vec::new(),
         }
     }
 
@@ -345,12 +831,123 @@ pub mod tests {
         Some(Action::Run(args.iter().map(|s| s.to_string()).collect()))
     }
 
+    fn session(args: &[&str]) -> Option<Action> {
+        Some(Action::Session(args.iter().map(|s| s.to_string()).collect()))
+    }
+
+    #[test]
+    fn sessions() {
+        let mut a = app();
+        assert_eq!(press(&mut a, "by"), session(&["shell", "api"]));
+        assert_eq!(press(&mut a, "Y"), None);
+        assert_eq!(press(&mut a, "n"), None);
+        assert_eq!(press(&mut a, "Yy"), session(&["attach", "api", "--yolo"]));
+        a.rows[0].yolo_args.clear();
+        press(&mut a, "Y");
+        assert_eq!(a.dialog, None);
+        assert!(a.messages[0].contains("no --yolo"));
+    }
+
+    #[test]
+    fn remove_needs_the_name() {
+        let mut a = app();
+        assert_eq!(press(&mut a, "Dy\n"), None);
+        assert_eq!(press(&mut a, "\n"), None);
+        a.key(KeyCode::Backspace.into());
+        // The dialog keeps its instance when that is gone from the list.
+        press(&mut a, "ap");
+        a.set_rows(vec![row("web", "created", &[])]);
+        assert_eq!(press(&mut a, "i\n"), run(&["rm", "api", "--force"]));
+        a.busy = None;
+        press(&mut a, "Dweb");
+        a.key(KeyCode::Esc.into());
+        assert_eq!((a.dialog.clone(), press(&mut a, "ry")), (None, run(&["recreate", "web"])));
+        a.busy = None;
+        assert_eq!(press(&mut a, "cy"), run(&["check", "web"]));
+    }
+
+    #[test]
+    fn allowlist() {
+        let mut a = app();
+        a.rows[0].allowlist =
+            vec![(Source::Tool, "t.org".into()), (Source::Instance, "i.org".into())];
+        assert_eq!(press(&mut a, "l-"), None);
+        assert!(a.messages[0].contains("tools/claude/domains.txt"));
+        assert_eq!(press(&mut a, "vv-y"), run(&["domains", "api", "rm", "i.org"]));
+        a.busy = None;
+        assert_eq!(press(&mut a, "ax/y\n"), None);
+        assert!(matches!(&a.dialog, Some(Dialog::Add { error, .. }) if !error.is_empty()));
+        for _ in 0..5 {
+            a.key(KeyCode::Backspace.into());
+        }
+        assert_eq!(press(&mut a, " .N.org\n"), run(&["domains", "api", "add", ".n.org"]));
+        // The selection stays within a list that got shorter.
+        a.set_rows(vec![row("api", "running", &["x.org"])]);
+        assert_eq!(a.pane_state.selected(), Some(0));
+        a.set_rows(vec![row("api", "running", &[])]);
+        a.busy = None;
+        assert_eq!(press(&mut a, "-"), None);
+        a.key(KeyCode::Esc.into());
+        assert!(a.pane == Pane::Log && a.dialog.is_none());
+    }
+
+    #[test]
+    fn packages_and_settings() {
+        let mut a = app();
+        assert_eq!(press(&mut a, "pv-y"), run(&["packages", "api", "rm", "tree"]));
+        a.busy = None;
+        assert_eq!(press(&mut a, "a\n"), None);
+        assert_eq!(press(&mut a, "gtk4, -x\n"), None);
+        assert!(matches!(&a.dialog, Some(Dialog::Add { error, .. }) if error.contains("-x")));
+        a.key(KeyCode::Backspace.into());
+        a.key(KeyCode::Backspace.into());
+        assert_eq!(press(&mut a, "go\n"), run(&["packages", "api", "add", "gtk4", "go"]));
+        a.busy = None;
+        // Neither adds nor allows anything.
+        assert_eq!(press(&mut a, "ta-"), None);
+        assert_eq!((a.pane, a.dialog.clone()), (Pane::Settings, None));
+        assert_eq!(press(&mut a, " y"), run(&["settings", "api", "on", "one"]));
+        a.busy = None;
+        assert_eq!(press(&mut a, "v y"), run(&["settings", "api", "off", "two"]));
+        press(&mut a, "t");
+        assert_eq!((a.pane, a.focus), (Pane::Log, Focus::Instances));
+    }
+
+    #[test]
+    fn create() {
+        let mut a = app();
+        press(&mut a, "n");
+        assert!(a.dialog.is_none() && a.messages[0].contains("paddock build"));
+        a.tools = vec![Tool { name: "claude".into(), settings: vec![] }];
+        a.place = Place { home: "/home/u".into(), dir: "/home/u/New".into() };
+        press(&mut a, "nwEb\n\n\n\n\n");
+        // Back at the name, with an error.
+        assert_eq!((a.dialog.clone(), a.form.as_ref().unwrap().focus), (Some(Dialog::Create), 1));
+        a.key(KeyCode::Backspace.into());
+        a.key(KeyCode::Backspace.into());
+        // "no" goes back to the form, and closing it keeps the text.
+        press(&mut a, "2\n\n\n\n\nn");
+        a.key(KeyCode::Esc.into());
+        let want = run(&["create", "claude", "w2", "/home/u/New"]);
+        assert_eq!(press(&mut a, "n\ny"), want);
+        assert!(!a.finished(false) && a.form.is_some());
+        assert_eq!(press(&mut a, "n\ny"), want);
+        a.finished(true);
+        assert!(a.form.is_none() && a.name().unwrap() == "api");
+        let rows = || vec![row("api", "running", &[]), row("w2", "created", &[])];
+        a.set_rows(rows());
+        assert_eq!(a.name().unwrap(), "w2");
+        press(&mut a, "^");
+        a.set_rows(rows());
+        assert_eq!(a.name().unwrap(), "api");
+    }
+
     #[test]
     fn selection_follows_the_instance() {
         let mut a = app();
-        assert_eq!(press(&mut a, "\n"), Some(Action::Attach("api".into())));
+        assert_eq!(press(&mut a, "\ny"), session(&["attach", "api"]));
         press(&mut a, "vvv");
-        assert_eq!(press(&mut a, "\n"), Some(Action::Attach("web".into())));
+        assert_eq!(press(&mut a, "\ny"), session(&["attach", "web"]));
         a.set_rows(vec![
             row("a", "running", &[]),
             row("b", "running", &[]),
@@ -371,13 +968,25 @@ pub mod tests {
     fn stop_asks_and_commands_run_one_at_a_time() {
         let mut a = app();
         assert_eq!(press(&mut a, "xn"), None);
-        assert_eq!(press(&mut a, "x\n"), None);
-        assert_eq!(press(&mut a, "xy"), run(&["stop", "api"]));
+        // Only the keys that are offered answer.
+        assert_eq!(press(&mut a, "x xq"), None);
+        assert!(matches!(&a.dialog, Some(Dialog::Ask(q)) if q.title == "stop"));
+        a.key(KeyCode::Esc.into());
+        assert_eq!(a.dialog, None);
         assert_eq!(press(&mut a, "s"), None);
-        assert!(a.messages.last().unwrap().contains("still running"));
-        assert_eq!((press(&mut a, "q"), a.quitting), (None, true));
+        press(&mut a, "n");
+        // Enter is no, unless yes was selected.
+        assert_eq!((press(&mut a, "x\n"), a.dialog.clone()), (None, None));
+        assert_eq!((press(&mut a, "x^^vv\n"), a.dialog.clone()), (None, None));
+        assert_eq!(press(&mut a, "xk\n"), run(&["stop", "api"]));
         a.busy = None;
-        assert_eq!(press(&mut a, "q"), Some(Action::Quit));
+        assert_eq!(press(&mut a, "xy"), run(&["stop", "api"]));
+        assert_eq!(press(&mut a, "sy"), None);
+        assert!(a.messages.last().unwrap().contains("still running"));
+        assert_eq!((press(&mut a, "qy"), a.quitting), (None, true));
+        a.busy = None;
+        assert_eq!(press(&mut a, "q"), None);
+        assert_eq!(press(&mut a, "y"), Some(Action::Quit));
     }
 
     #[test]
@@ -390,12 +999,14 @@ pub mod tests {
         press(&mut a, "a");
         // A request that arrives now must not change what is confirmed.
         a.add_access(access("CONNECT evil.org 443 TCP_DENIED 403"));
-        assert_eq!(press(&mut a, "\n"), None);
-        press(&mut a, "a");
+        assert_eq!(press(&mut a, " q"), None);
         assert_eq!(press(&mut a, "y"), run(&["domains", "api", "add", "new.example.com"]));
         a.busy = None;
         press(&mut a, "a");
         assert_eq!(press(&mut a, "w"), run(&["domains", "api", "add", ".new.example.com"]));
+        a.busy = None;
+        press(&mut a, "a");
+        assert_eq!(press(&mut a, "^^\n"), run(&["domains", "api", "add", "new.example.com"]));
     }
 
     #[test]

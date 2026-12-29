@@ -24,13 +24,13 @@ def check(what, ok, detail=""):
 
 
 class Tui:
-    def __init__(self, env):
+    def __init__(self, env, *args):
         self.out = b""
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             # Ignored in background jobs of a shell, which sessions would inherit.
             signal.signal(signal.SIGINT, signal.SIG_DFL)
-            os.execve(PADDOCK, [PADDOCK, "tui"], env)
+            os.execve(PADDOCK, [PADDOCK, *args], env)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
 
     def until(self, cond, timeout=5):
@@ -105,6 +105,8 @@ done
 """
     )
     tool.chmod(0o755)
+    (cfg / "tools/sh/settings").mkdir()
+    (cfg / "tools/sh/settings/quiet.env").write_text("# Says less\nQUIET=1\n")
     (cfg / "tools/sh/tool.conf").write_text("command=bash\n")
     (cfg / "images").write_text("sh=1.0.0\n")
     for i in ("sh:1.0.0", "proxy:latest"):
@@ -112,17 +114,29 @@ done
     line = "paddock-access 2026-01-01T00:00:01+0000 10.89.1.2 CONNECT {} 443 {} 1\n"
     (stub / "access").write_text(line.format("fine.org", "TCP_TUNNEL") + line.format("blocked.org", "TCP_DENIED"))
     subprocess.run([PADDOCK, "create", "sh", "a", str(r / "ws")], env=env, check=True, capture_output=True)
+    # 100 MB in the home volume, besides the 2.3 GB of the stub's containers.
+    (stub / "data/pd-a-home").mkdir(parents=True)
+    with open(stub / "data/pd-a-home/f", "wb") as f:
+        os.posix_fallocate(f.fileno(), 0, 100_000_000)
     calls = lambda: (stub / "calls").read_text()
     domains = lambda: (cfg / "instances/a/domains.txt").read_text()
 
     p = subprocess.run([PADDOCK, "tui"], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
     check("refuses to run without a terminal", p.returncode == 1 and "needs a terminal" in p.stderr, p)
 
-    t = Tui(env)
+    t = Tui(env, "tui")
     check("shows the instance", t.shows("created"), t.out)
+    check("shows its size", t.shows("2.4 GB"), t.out)
     check("shows the log", t.shows("blocked.org"), t.out)
-    t.keys("s")
-    check("s starts it", t.shows("is running") and "start pd-a-agent" in calls(), t.out)
+    first = t.out
+    check("shows the horse", "▀" in t.out.decode(errors="replace"), t.out)
+    t.out = b""
+    check("... asleep, as the instance is stopped", t.shows("zzz"), t.out)
+    check("asks for the mouse", b"\x1b[?1000h" in first, first[:200])
+    t.keys("\x1b[<0;16;30M\x1b[<0;16;30m")  # a click on "s start" in the last line
+    check("a click on a key asks", t.shows("keeps running until") and "start pd-a-agent" not in calls(), t.out)
+    t.keys("y")
+    check("... and y starts it", t.shows("is running") and "start pd-a-agent" in calls(), t.out)
     check("... and the state changes", t.shows("running"), t.out)
     t.shows("blocked.org")
     t.keys("a")
@@ -135,8 +149,9 @@ done
     check("y allows the domain", t.until(lambda: "\nblocked.org\n" in domains()), domains())
     check("... and reloads the proxy", t.shows("proxy reloaded"), t.out)
     time.sleep(0.3)
-    t.keys("\r")
+    t.keys("\ry")
     check("Enter attaches", t.until(lambda: "\nsession\n" in calls()), t.out)
+    check("... without the mouse", t.out.rfind(b"\x1b[?1000l") > t.out.rfind(b"\x1b[?1000h"), t.out)
     t.keys("one two\n")
     check("the session gets the terminal", t.shows("<one two>"), t.out)
     t.keys("\x03")
@@ -155,15 +170,63 @@ done
     t.keys("x")
     t.shows("ends its sessions")
     check("x asks", "stop -t 5 pd-a-agent" not in calls(), calls())
-    t.keys("y")
-    check("y stops it", t.shows("stopped") and "stop -t 5 pd-a-agent" in calls(), t.out)
+    t.keys("\r")
     time.sleep(0.3)
-    t.keys("q")
+    check("Enter alone is no", "stop -t 5 pd-a-agent" not in calls(), calls())
+    t.keys("xk\r")
+    check("k and Enter stop it", t.shows("stopped") and "stop -t 5 pd-a-agent" in calls(), t.out)
+    time.sleep(0.3)
+    t.keys("by")
+    check("b opens a shell", t.until(lambda: calls().count("\nsession\n") == 2), t.out)
+    t.keys("quit\n")
+    t.shows("Press Enter")
+    t.keys("\n")
+    t.shows("paddock instances")
+    t.keys("pa")
+    check("p and a ask for packages", t.shows("add packages"), t.out)
+    t.keys("jq tree\r")
+    check("... which are built", t.shows("RECREATE") and "needed jq tree" in calls(), t.out)
+    time.sleep(0.3)
+    t.keys("-y")
+    check("- removes one", t.until(lambda: "needed tree" in calls()), calls()[-300:])
+    time.sleep(0.5)
+    t.keys("t y")
+    check("Space turns a setting on",
+          t.until(lambda: "\nquiet\n" in (cfg / "instances/a/settings.txt").read_text()), t.out)
+    time.sleep(0.5)
+    t.keys("ry")
+    check("r recreates", t.shows("recreated containers"), t.out)
+    time.sleep(0.3)
+    t.keys("la")
+    check("l and a ask for a domain", t.shows("add a domain"), t.out)
+    t.keys("new.org\r")
+    check("... which is added", t.until(lambda: "\nnew.org\n" in domains()), domains())
+    time.sleep(0.5)
+    t.keys("\x1b[F-y")
+    check("- removes the selected one", t.until(lambda: "new.org" not in domains()), domains())
+    time.sleep(0.5)
+    t.keys("Da")
+    t.shows("Type the name")
+    t.keys("\r")
+    check("D removes the instance", t.until(lambda: not (cfg / "instances/a").exists()), t.out)
+    check("... and the workspace stays", (r / "ws").is_dir() and t.shows("No instances yet"), t.out)
+    time.sleep(0.3)
+    t.keys("qy")
     check("q quits", t.ends() == 0, t.out)
-    check("... and restores the terminal", b"\x1b[?1049l" in t.out, t.out)
+    check("... and restores the terminal", b"\x1b[?1049l" in t.out and b"\x1b[?1000l" in t.out, t.out)
 
     t = Tui(env)
-    t.shows("blocked.org")
+    # Not the first line: letters shared with "loading ..." are not drawn again.
+    check("plain paddock opens the TUI", t.shows("asks for the directory"), t.out)
+    t.keys("n")
+    check("n asks for a new instance", t.shows("< sh >"), t.out)
+    t.keys("\x7f" * 40 + "new\r" + "\x7f" * 200 + "~/new ws\rb.org\r\r\r")
+    # Of the rest, letters shared with the form are not drawn again.
+    check("... and shows what it does", t.shows("yes, create it"), t.out)
+    t.keys("y")
+    check("... and creates it", t.until(lambda: (cfg / "instances/new/workspace").exists())
+          and (cfg / "instances/new/workspace").read_text() == f"{r}/home/new ws\n", t.out)
+    check("... and lists it", t.shows("~/new ws"), t.out)
     t.out = b""
     os.kill(t.pid, signal.SIGTERM)
     check("SIGTERM ends it", t.ends() == 143, t.out)

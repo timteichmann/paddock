@@ -8,17 +8,20 @@
 //! warnings do not end up in the middle of the screen.
 
 mod app;
+mod form;
+mod mascot;
 mod view;
 mod worker;
 
 use std::io::{IsTerminal, stdin, stdout};
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{self, KeyEventKind};
 use ratatui::crossterm::execute;
+use ratatui::crossterm::style::Print;
 use ratatui::crossterm::terminal::{Clear, ClearType, EnterAlternateScreen, enable_raw_mode};
 use ratatui::{DefaultTerminal, Terminal};
 
@@ -26,6 +29,8 @@ use crate::config::Ctx;
 use crate::signals;
 use crate::ui::{Fail, Res, err_line};
 use app::{Action, App};
+use form::Place;
+use mascot::Mascot;
 use worker::{Event, Follower};
 
 /// The log that is shown.
@@ -74,17 +79,45 @@ pub fn run(ctx: Ctx) -> Res<()> {
     // Restores the terminal on SIGTERM and SIGHUP; Ctrl-C in a session must
     // not end the TUI.
     signals::defer();
+    let mouse = ctx.cfg("mouse") == "yes";
     let mut terminal = ratatui::try_init()?;
-    let r = main_loop(&mut terminal, Arc::new(ctx));
+    // Runs before the one of ratatui, which restores the rest.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = capture_mouse(false);
+        hook(info);
+    }));
+    let r = main_loop(&mut terminal, Arc::new(ctx), mouse);
+    if mouse {
+        let _ = capture_mouse(false);
+    }
     ratatui::restore();
     r
 }
 
-fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>) -> Res<()> {
+/// Turns reports of clicks and the wheel on or off. Not with crossterm's
+/// EnableMouseCapture, which also asks for each movement.
+fn capture_mouse(on: bool) -> Res<()> {
+    let codes = if on { "\x1b[?1000h\x1b[?1006h" } else { "\x1b[?1006l\x1b[?1000l" };
+    Ok(execute!(stdout(), Print(codes))?)
+}
+
+fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>, mouse: bool) -> Res<()> {
+    if mouse {
+        capture_mouse(true)?;
+    }
     let (tx, events) = channel();
-    let (wake, woken) = channel();
-    worker::poll_instances(ctx, woken, tx.clone());
     let mut app = App::new();
+    if ctx.cfg("mascot") == "yes" {
+        let truecolor =
+            std::env::var("COLORTERM").is_ok_and(|c| matches!(c.as_str(), "truecolor" | "24bit"));
+        app.mascot = Some(Mascot::new(truecolor));
+    }
+    app.place = Place {
+        home: ctx.home.display().to_string(),
+        dir: std::env::current_dir().unwrap_or_default().display().to_string(),
+    };
+    let wake = worker::poll(ctx, &tx);
     let mut log = Log::default();
     let mut redraw = true;
     loop {
@@ -92,29 +125,29 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>) -> Res<()> {
         while let Ok(e) = events.try_recv() {
             redraw = true;
             match e {
-                Event::Instances(rows) => {
+                Event::Instances(rows, tools) => {
+                    app.tools = tools;
                     app.set_rows(rows);
                     // The proxy still runs, so it was restarted meanwhile.
                     if log.ended && app.row().is_some_and(|r| r.proxy == "running") {
                         log.reset();
                     }
                 }
+                Event::Sizes(sizes) => app.sizes = sizes,
                 Event::Log(id, a) if id == log.id => app.add_access(a),
                 Event::LogEnded(id) if id == log.id => log.ended = true,
                 Event::Log(..) | Event::LogEnded(_) => {}
                 Event::Output(l) => app.message(l),
                 Event::Done(ok) => {
-                    if let Some(b) = app.busy.take().filter(|_| !ok) {
-                        app.message(format!("error: '{b}' failed"));
-                    }
-                    if app.quitting {
+                    if app.finished(ok) {
                         return Ok(());
                     }
-                    let _ = wake.send(());
+                    wake.iter().for_each(|w| w.send(()).unwrap_or_default());
                 }
             }
         }
         log.update(&mut app, &tx);
+        redraw |= app.animate(SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default());
         if redraw {
             terminal.draw(|f| view::draw(f, &mut app))?;
             redraw = false;
@@ -126,14 +159,21 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>) -> Res<()> {
         redraw = true;
         let action = match event::read()? {
             event::Event::Key(k) if k.kind != KeyEventKind::Release => app.key(k),
+            event::Event::Mouse(m) => app.mouse(m),
             _ => None,
         };
         match action {
             Some(Action::Quit) => return Ok(()),
-            Some(Action::Attach(name)) => {
+            Some(Action::Session(args)) => {
                 log.reset();
-                attach(terminal, &name)?;
-                let _ = wake.send(());
+                if mouse {
+                    capture_mouse(false)?;
+                }
+                session(terminal, &args)?;
+                if mouse {
+                    capture_mouse(true)?;
+                }
+                wake.iter().for_each(|w| w.send(()).unwrap_or_default());
             }
             Some(Action::Run(args)) => {
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -147,10 +187,11 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>) -> Res<()> {
     }
 }
 
-/// Hands the terminal to `paddock attach`, then takes it back.
-fn attach(terminal: &mut DefaultTerminal, name: &str) -> Res<()> {
+/// Hands the terminal to `paddock attach` or `shell`, then takes it back.
+fn session(terminal: &mut DefaultTerminal, args: &[String]) -> Res<()> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     ratatui::restore();
-    let status = worker::paddock(&["attach", name])
+    let status = worker::paddock(&args)
         .and_then(|mut c| c.status().map_err(Fail::from))
         .inspect_err(Fail::report);
     signals::forget_interrupt();
@@ -160,7 +201,7 @@ fn attach(terminal: &mut DefaultTerminal, name: &str) -> Res<()> {
         Ok(s) if !s.success() => format!(" with {s}"),
         _ => String::new(),
     };
-    err_line(&format!("\nSession of '{name}' ended{how}. Press Enter to return to paddock."));
+    err_line(&format!("\nSession of '{}' ended{how}. Press Enter to return to paddock.", args[1]));
     let _ = stdin().read_line(&mut String::new());
     signals::forget_interrupt();
     enable_raw_mode()?;
