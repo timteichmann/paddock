@@ -1,0 +1,110 @@
+// Copyright (C) 2026 Tim Teichmann
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! `paddock attach` with a shell of the host in the workspace next to it, in
+//! tmux. tmux draws the panes, so that no code of ours has to interpret what
+//! the agent prints.
+
+use std::process::{Command, Stdio};
+
+use ratatui::crossterm::terminal;
+
+use crate::config::Ctx;
+use crate::ui::Res;
+
+/// The oldest tmux that understands share/tmux.conf.
+const TMUX: (u32, u32) = (3, 2);
+
+/// Runs `paddock attach`, given as arguments. Then waits for Enter and ends
+/// the host's shell too, unless a command still runs in it: that keeps its pane.
+const AGENT_PANE: &str = r#"
+trap : INT
+name=$1; shift
+"$@"
+code=$?
+[ "$code" = 0 ] && how= || how=" with exit status $code"
+printf "\nSession of '%s' ended%s. Press Enter to return to paddock.\n" "$name" "$how"
+[ "$(tmux list-panes -s | wc -l)" = 1 ] ||
+  printf 'If a command still runs in the host shell, that stays open until you exit it.\n'
+read -r _
+for pid in $(tmux list-panes -s -F '#{pane_pid}'); do
+  [ "$pid" != $$ ] || continue
+  children=$(cat "/proc/$pid/task/$pid/children") 2>/dev/null || exit 0
+  [ -z "$children" ] || exit 0
+done
+tmux kill-session
+"#;
+
+/// Runs the user's shell, not as a login shell. Checks the workspace before, as
+/// a prompt may already run git there, and asks if there are warnings.
+const HOST_PANE: &str = r##"
+if ! found=$("$1" check "$2" 2>&1); then
+  printf "%s\n\nOpen a shell of the host in this workspace anyway? [y/N] " "$found"
+  read -r reply
+  case $reply in [yY]|[yY][eE][sS]) ;; *) exit 0 ;; esac
+fi
+shell=$(tmux display-message -p "#{default-shell}")
+exec "$shell"
+"##;
+
+/// Version in the output of `tmux -V`, such as "tmux 3.5a" or "tmux next-3.6".
+fn version(output: &str) -> Option<(u32, u32)> {
+    let v = output.trim().strip_prefix("tmux ")?.trim_start_matches("next-");
+    let (major, minor) = v.split_once('.')?;
+    let digits = minor.find(|c: char| !c.is_ascii_digit()).unwrap_or(minor.len());
+    Some((major.parse().ok()?, minor[..digits].parse().ok()?))
+}
+
+fn have_tmux() -> bool {
+    let out = Command::new("tmux").arg("-V").stdin(Stdio::null()).output();
+    out.is_ok_and(|o| version(&String::from_utf8_lossy(&o.stdout)) >= Some(TMUX))
+}
+
+/// The command that runs `paddock <args>` in tmux, with a shell of the host
+/// next to it while the terminal is wide enough. None if `args` is not an
+/// attach, split_width is empty or tmux is missing.
+pub fn command(ctx: &Ctx, args: &[&str]) -> Res<Option<Command>> {
+    let ["attach", name, ..] = args else { return Ok(None) };
+    let Ok(width) = ctx.cfg("split_width").parse::<u16>() else { return Ok(None) };
+    let Some(config) = ctx.data_file("tmux.conf") else { return Ok(None) };
+    if !have_tmux() {
+        return Ok(None);
+    }
+    let ws = ctx.existing_instance(name)?.verify_workspace()?;
+    let exe = std::env::current_exe()?;
+    let words = ["sh".as_ref(), "-c".as_ref(), HOST_PANE.as_ref(), "sh".as_ref(), exe.as_os_str()];
+    let host: Vec<String> =
+        words.into_iter().chain([name.as_ref()]).map(|w| quoted(&w.to_string_lossy())).collect();
+
+    let mut c = Command::new("tmux");
+    // A server of its own, also inside another tmux.
+    c.env_remove("TMUX").env_remove("TMUX_PANE");
+    c.arg("-L").arg(format!("paddock-{}", std::process::id())).arg("-f").arg(config);
+    // The panes start in tmux's directory. Not with -c, which expands formats.
+    c.current_dir(ws);
+    c.args(["start-server", ";", "set", "-g", "@paddock_width", &width.to_string(), ";"]);
+    c.args(["set", "-g", "mouse", if ctx.cfg("mouse") == "yes" { "on" } else { "off" }, ";"]);
+    c.args(["set", "-g", "default-command", &format!("exec {}", host.join(" ")), ";"]);
+    c.args(["new-session", "--", "sh", "-c", AGENT_PANE, "sh", name]).arg(&exe).args(args);
+    c.args([";", "set", "-p", "@paddock_agent", name]);
+    // Later, share/tmux.conf opens it when the terminal gets wider.
+    if terminal::size()?.0 >= width {
+        c.args([";", "set", "-w", "@paddock_opened", "1", ";", "split-window", "-hd"]);
+    }
+    Ok(Some(c))
+}
+
+/// `s` as one word for any shell.
+fn quoted(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn version() {
+        let v = ["tmux 3.5a\n", "tmux 3.2", "tmux next-3.10", "tmux 2.9a", "tmux master", ""];
+        let want = [Some((3, 5)), Some((3, 2)), Some((3, 10)), Some((2, 9)), None, None];
+        assert_eq!(v.map(super::version), want);
+    }
+}

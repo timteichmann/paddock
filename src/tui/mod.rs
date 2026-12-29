@@ -10,6 +10,7 @@
 mod app;
 mod form;
 mod mascot;
+mod split;
 mod view;
 mod worker;
 
@@ -217,7 +218,7 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>, mouse: bool) -> Res<
                 if mouse {
                     capture_mouse(false)?;
                 }
-                session(terminal, &args)?;
+                session(terminal, &ctx, &args)?;
                 if mouse {
                     capture_mouse(true)?;
                 }
@@ -236,21 +237,30 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>, mouse: bool) -> Res<
 }
 
 /// Hands the terminal to `paddock attach` or `shell`, then takes it back.
-fn session(terminal: &mut DefaultTerminal, args: &[String]) -> Res<()> {
+fn session(terminal: &mut DefaultTerminal, ctx: &Ctx, args: &[String]) -> Res<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     ratatui::restore();
-    let status = worker::paddock(&args)
+    let split = split::command(ctx, &args);
+    let is_split = matches!(split, Ok(Some(_)));
+    let status = split
+        .and_then(|c| c.map_or_else(|| worker::paddock(&args), Ok))
         .and_then(|mut c| c.status().map_err(Fail::from))
         .inspect_err(Fail::report);
     signals::forget_interrupt();
     signals::check()?;
     // The session's last output can hold warnings about the workspace.
-    let how = match status {
+    let how = match &status {
         Ok(s) if !s.success() => format!(" with {s}"),
         _ => String::new(),
     };
-    err_line(&format!("\nSession of '{}' ended{how}. Press Enter to return to paddock.", args[1]));
-    let _ = stdin().read_line(&mut String::new());
+    // The pane of the agent has asked already.
+    if !(is_split && status.is_ok_and(|s| s.success())) {
+        err_line(&format!(
+            "\nSession of '{}' ended{how}. Press Enter to return to paddock.",
+            args[1]
+        ));
+        let _ = stdin().read_line(&mut String::new());
+    }
     signals::forget_interrupt();
     enable_raw_mode()?;
     execute!(stdout(), EnterAlternateScreen, Clear(ClearType::All))?;

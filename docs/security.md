@@ -40,6 +40,8 @@ other tools on a workspace the agent can write to.
 - The agent can change any file in the workspace. Review its changes before
   you run them on the host: build files, scripts, tests, `.envrc`, editor
   settings and the like run with your full permissions there.
+- The TUI can open a shell of the host next to the agent (`split_width`). The agent
+  cannot reach it or its tmux, but what you type there runs with your permissions.
 - Kernel and Podman escapes are out of scope; use a VM for untrusted code.
 
 ## Workspace paths

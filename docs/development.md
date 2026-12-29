@@ -7,7 +7,7 @@ cargo fmt --check && cargo clippy --all-targets && cargo test
 shellcheck install.sh packaging/bump-version.sh completions/paddock.bash tests/*.sh tests/podman-stub
 cargo build --release        # the scripts below test target/release/paddock
 tests/scenarios.sh           # commands against a fake podman, in seconds
-tests/tui.py                 # the TUI on a pseudo-terminal, against the same stub
+tests/tui.py                 # the TUI on a pseudo-terminal, against the same stub; needs tmux for `split`
 tests/distro.sh              # install tests in fresh ubuntu and arch containers
 tests/distro.sh arch-pkg     # build, namcap, install and remove the Arch package
 tests/acceptance.sh          # full suite on this host, after `paddock build claude`

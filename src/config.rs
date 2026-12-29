@@ -196,7 +196,7 @@ impl Ctx {
                 die!("config: {k} must be 'yes' or 'no'");
             }
         }
-        for k in ["agent_pids_limit", "proxy_pids_limit"] {
+        for k in ["agent_pids_limit", "proxy_pids_limit", "split_width"] {
             if !self.cfg(k).bytes().all(|c| c.is_ascii_digit()) {
                 die!("config: {k} must be a number or empty");
             }

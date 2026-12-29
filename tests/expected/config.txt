@@ -29,6 +29,9 @@ $ paddock recreate a
 paddock: error: config: agent_pids_limit must be a number or empty
 -> 1
 $ paddock recreate a
+paddock: error: config: split_width must be a number or empty
+-> 1
+$ paddock recreate a
 paddock: warning: config: agents_md is no longer used (paddock does not write AGENTS.md into workspaces); remove it from ROOT/home/.config/paddock/config
 paddock: recreated containers for 'a' with localhost/paddock-claude:2.0.0 (home volume kept)
 -> 0

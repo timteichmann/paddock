@@ -71,6 +71,34 @@ lower one follows the proxy log of the selected instance.
 The TUI runs the commands above. `T` asks the npm registry for the latest versions, once
 each. In scripts and pipes, `paddock` without a command prints the help.
 
+### A shell of the host next to the agent
+
+If tmux 3.2 or newer is installed, `Enter` and `Y` run the agent in tmux. When the terminal
+has at least 160 columns, or as soon as you enlarge it to that, a shell of the host opens in
+the workspace, to the right of the agent: for `git push`, tests and the like. `split_width`
+in `~/.config/paddock/config` sets the number of columns; empty turns tmux and the shell
+off. `paddock attach` never uses them.
+
+| Key | Action |
+| --- | --- |
+| `F6` | go to the other pane; opens a new shell if you left the last one |
+| `F7` | show only this pane, or both again |
+| `F12` | the prefix for the other keys of tmux: `F12` `[` scrolls, `q` ends that |
+
+- The right pane is **not** in the sandbox. It is marked `HOST` in red, and so is every pane
+  but that of the agent. See [Security](security.md) before you run what the agent wrote.
+- Each time before the shell opens, the workspace is checked (as with `c`). If there are
+  warnings, the pane shows them and asks first, as a prompt may already run git.
+- If you make the terminal narrower than `split_width`, only one pane is shown. A shell that
+  you left does not open again by itself; press `F6`.
+- When the agent ends, `Enter` returns to the TUI. If a command still runs in the host's
+  shell, that stays open until you exit it. Closing the terminal ends both.
+- With the mouse on, hold `Shift` to mark text as the terminal does. Copying in Claude Code
+  itself needs a tmux that has the option `get-clipboard`; with an older one, the agent
+  cannot set the clipboard.
+- paddock's tmux is separate from yours and ignores `~/.tmux.conf`. To change it, copy
+  `tmux.conf` from the data dir to `~/.config/paddock/tmux.conf`.
+
 ## Sessions
 
 An instance that `attach` or `shell` started stops again when its last

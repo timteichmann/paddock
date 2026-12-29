@@ -20,3 +20,7 @@ mascot=yes
 mouse=yes
 # Ring the terminal's bell in the TUI when a request is denied (yes/no).
 bell=no
+# Attach in the TUI runs in tmux, if that is installed, and also opens a shell of
+# the host in the workspace, next to the agent, once the terminal has at least
+# this many columns. Empty: no tmux and no such shell.
+split_width=160

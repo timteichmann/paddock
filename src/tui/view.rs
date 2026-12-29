@@ -22,6 +22,7 @@ Up/Down j/k  select; also PgUp, PgDn, Home, End
 /  filter    o  sort the instances    y  copy the workspace or host
 Enter  attach: run the tool in the instance
 Y  attach with --yolo: the tool does not ask
+   On a wide terminal with tmux, a host shell opens next to it: F6, F7
 b  shell     c  check the workspace before using git on the host
 s  start     x  stop       X  stop all instances
 r  recreate  R  recreate all that need it

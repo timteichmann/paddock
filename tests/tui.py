@@ -5,9 +5,9 @@
 tests/podman-stub: no Podman, network or images needed. Works in a temporary
 directory with its own $HOME.
 
-  tests/tui.py [main]
+  tests/tui.py [main] [split]
 """
-import base64, fcntl, os, pty, re, select, signal, struct, subprocess, sys, tempfile, termios, time
+import base64, fcntl, os, pty, re, select, shutil, signal, struct, subprocess, sys, tempfile, termios, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -119,7 +119,7 @@ if [[ "$1 $2" == "exec -it" ]]; then echo "session" >>"$STUB/calls"; exec "{r}/b
 trap 'echo interrupted; hit=1' INT
 while :; do
   hit=
-  if IFS= read -r l; then echo "<$l>"; elif [[ -z $hit ]]; then exit 4; fi
+  if IFS= read -r l; then echo "<$l>"; [[ $l != clip ]] || printf '\\e]52;c;aGVsbG8=\\a\\e]52;c;?\\a\\ePtmux;\\e\\e]52;c;?\\a\\e\\\\'; elif [[ -z $hit ]]; then exit 4; fi
   [[ $l != quit ]] || exit 3
 done
 """
@@ -140,6 +140,7 @@ done
 
 def main(tmp):
     r, stub, cfg, env = setup(tmp)
+    (cfg / "config").write_text("split_width=\n")  # tmux is for split()
     # 100 MB in the home volume, besides the 2.3 GB of the stub's containers.
     (stub / "data/pd-a-home").mkdir(parents=True)
     with open(stub / "data/pd-a-home/f", "wb") as f:
@@ -298,8 +299,157 @@ def main(tmp):
     check("... and restores the terminal", b"\x1b[?1049l" in t.out, t.out)
 
 
-tests = {"main": main}
+def split(tmp):
+    """Attach next to a shell of the host, in tmux."""
+    r, stub, cfg, env = setup(tmp)
+    env |= {"SHELL": "/bin/bash", "TMUX_TMPDIR": str(r)}
+    calls = lambda: (stub / "calls").read_text()
+    t = Tui(env, "tui", columns=200)
+
+    def tmux(*args):
+        p = subprocess.run(["tmux", "-L", f"paddock-{t.pid}", *args], env=env, capture_output=True, text=True)
+        return p.stdout.strip()
+
+    def panes(want):
+        """Waits for the panes: agent or host, with * if it is the active one."""
+        form = "#{?@paddock_agent,agent,host}#{?pane_active,*,}#{?window_zoomed_flag, zoomed,}"
+        return t.until(lambda: tmux("list-panes", "-F", form).splitlines() == want)
+
+    def attach(keys="\ry"):
+        n = calls().count("\nsession\n")
+        t.shows("created")
+        t.keys(keys)
+        return t.until(lambda: calls().count("\nsession\n") > n)
+
+    def back():
+        return t.shows("paddock instances") and tmux("list-sessions") == ""
+
+    check("a wide terminal is split", attach() and panes(["agent*", "host"]), t.out)
+    check("... and says which pane is the host", t.shows("HOST: your shell, not the sandbox"), t.out)
+    check("... and which the agent", t.shows("agent: a"), t.out)
+    t.keys("hello\n")
+    check("the agent has the keys", t.shows("<hello>"), t.out)
+    tmux("set-buffer", "secret")
+    t.keys("clip\n")
+    t.until(lambda: False, 0.5)  # an answer would come as input
+    out = t.out
+    check("no question about the clipboard reaches the terminal", not re.search(rb"\]52;[a-z]*;\?", out), out)
+    t.keys("after\n")
+    check("the agent cannot read the clipboard", t.shows("<after>"), t.out)
+    if tmux("show", "-sqv", "get-clipboard"):
+        check("... but set it", re.search(rb"\]52;[a-z]*;aGVsbG8=", out), out)
+    t.keys("\x1b[17~")
+    check("F6 goes to the host", panes(["agent", "host*"]), t.out)
+    t.keys("pwd; echo host-$((40+2))\n")
+    check("... which runs commands", t.shows("host-42"), t.out)
+    check("... in the workspace", t.shows(str(r / "ws")), t.out)
+    t.resize(100)
+    check("a narrow terminal shows one pane", panes(["agent zoomed", "host* zoomed"]), t.out)
+    t.keys("\x1b[17~")
+    check("... and F6 the other one", panes(["agent* zoomed", "host zoomed"]), t.out)
+    t.resize(200)
+    check("a wide one shows both again", panes(["agent*", "host"]), t.out)
+    t.keys("\x1b[18~")
+    check("F7 shows one pane", panes(["agent* zoomed", "host zoomed"]), t.out)
+    t.keys("\x1b[18~")
+    check("... and both again", panes(["agent*", "host"]), t.out)
+    t.keys("\x1b[17~")
+    panes(["agent", "host*"])
+    t.keys("exit\n")
+    check("the agent stays without the host's shell", panes(["agent*"]), t.out)
+    t.keys("\x1b[17~")
+    check("... and F6 opens a new one", panes(["agent", "host*"]), t.out)
+    t.keys("\x1b[17~")
+    panes(["agent*", "host"])
+    t.keys("quit\n")
+    check("the end of the agent is shown", t.shows("ended with exit status 3. Press Enter"), t.out)
+    check("... after the instance was stopped", "stop -t 5 pd-a-agent" in calls(), calls()[-300:])
+    t.keys("\n")
+    check("Enter returns to the TUI", back(), t.out)
+
+    attach()
+    panes(["agent*", "host"])
+    t.keys("\x1b[17~")
+    panes(["agent", "host*"])
+    t.keys("sleep 50\n")
+    t.until(lambda: "sleep" in tmux("list-panes", "-F", "#{pane_current_command}"))
+    t.keys("\x1b[17~")
+    panes(["agent*", "host"])
+    t.keys("quit\n")
+    t.shows("Press Enter")
+    t.keys("\n")
+    check("a command in the host's shell goes on", panes(["host*"]), t.out)
+    t.keys("\x03")
+    t.keys("exit\n")
+    check("... until that is left", back(), t.out)
+
+    t.resize(100)
+    check("a narrow terminal starts with the agent only", attach() and panes(["agent*"]), t.out)
+    t.resize(200)
+    check("... and gets the host's shell when it is wider", panes(["agent*", "host"]), t.out)
+    t.resize(100)
+    panes(["agent* zoomed", "host zoomed"])
+    t.resize(200)
+    check("... only once", panes(["agent*", "host"]), t.out)
+    t.keys("\x1b[17~")
+    panes(["agent", "host*"])
+    t.keys("exit\n")
+    panes(["agent*"])
+    t.resize(100)
+    t.until(lambda: tmux("display", "-p", "#{window_width}") == "100")
+    t.resize(200)
+    t.until(lambda: tmux("display", "-p", "#{window_width}") == "200")
+    t.until(lambda: False, 0.3)
+    check("... and not again after it was left", panes(["agent*"]), t.out)
+    t.keys("quit\n")
+    t.shows("Press Enter")
+    t.keys("\n")
+    check("... and Enter returns", back(), t.out)
+
+    (r / "ws/.git/objects/info").mkdir(parents=True)
+    (r / "ws/.git/HEAD").write_text("ref: refs/heads/main\n")
+    (r / "ws/.git/refs/replace").mkdir(parents=True)
+    (r / "ws/.git/refs/replace" / ("0" * 40)).write_text("1" * 40 + "\n")
+    n = calls().count("\nsession\n")
+    t.keys("\ry")
+    check("warnings come before the host's shell", t.shows("in this workspace anyway?"), t.out)
+    panes(["agent*", "host"])
+    t.keys("\x1b[17~")
+    panes(["agent", "host*"])
+    t.keys("\n")
+    check("... and no closes its pane", panes(["agent*"]), t.out)
+    t.keys("\x1b[17~")
+    check("... F6 asks again", t.shows("anyway?") and panes(["agent", "host*"]), t.out)
+    t.keys("y\n")
+    t.keys("echo yes-$((40+2))\n")
+    check("... and yes opens it", t.shows("yes-42"), t.out)
+    t.until(lambda: calls().count("\nsession\n") > n)
+    n = calls().count("stop -t 5 pd-a-agent")
+    os.close(t.fd)
+    end = time.monotonic() + 10
+    while time.monotonic() < end and (calls().count("stop -t 5 pd-a-agent") == n or tmux("list-sessions")):
+        time.sleep(0.05)
+    check("closing the terminal ends the session",
+          calls().count("stop -t 5 pd-a-agent") > n and tmux("list-sessions") == "", calls()[-300:])
+    while time.monotonic() < end and not os.waitpid(t.pid, os.WNOHANG)[0]:
+        time.sleep(0.05)
+
+    (cfg / "config").write_text("split_width=\n")
+    t = Tui(env, "tui", columns=200)
+    check("an empty split_width turns it off", attach() and tmux("list-sessions") == "", t.out)
+    t.keys("quit\n")
+    t.shows("Press Enter")
+    t.keys("\n")
+    t.shows("paddock instances")
+    t.keys("qy")
+    t.ends()
+
+
+tests = {"main": main, "split": split}
 for name in sys.argv[1:] or tests:
+    if name == "split" and not shutil.which("tmux"):
+        print("  SKIP the split, as tmux is not installed")
+        continue
     with tempfile.TemporaryDirectory() as tmp:
         tests[name](tmp)
 print(f"\n{failed} failed")
