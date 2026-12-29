@@ -130,13 +130,17 @@ with `paddock check <name>` (exits 1 if it warns):
 - **Replace refs** (`refs/replace/*`) make `git log`, `git show` and
   `git diff` on the host show other content than the commits that are
   pushed. paddock warns when there are any; `git --no-replace-objects` or
-  `core.useReplaceRefs=false` shows the real content.
+  `core.useReplaceRefs=false` shows the real content. Not checked: a repository with
+  the `reftable` format.
 - **`objects/info/alternates`** makes git on the host read objects from other
   directories, including your other repositories; a push can then upload
   their content. It cannot be mounted read-only (the agent could rename
   `objects/info`, which `gc` writes to), so paddock records it when the
   containers are created and warns when it changes. If you change it
   yourself, run `paddock recreate <name>`.
+- **`.git/remotes` and `.git/branches`** define remotes in an old way. git uses them for a
+  remote that `.git/config` does not have, such as `origin` in a repository without one,
+  and a push to a directory runs the hooks there. paddock warns when there are any.
 - **Symlinked `objects`, `objects/info` or `refs`** make git on the host
   read and write elsewhere; paddock warns about them.
 - **Refs and history are the agent's.** It can move any branch or tag, and
@@ -172,7 +176,8 @@ running git in it, or entering it with a shell prompt that shows the git status,
 uses its config. `safe.bareRepository=explicit` (above) turns that off. paddock cannot prevent
 this without taking `.git` away from the agent, so `start` and `stop` warn
 when the workspace has nested repositories, submodule repositories in
-`.git/modules`, or a linked worktree whose `commondir` points elsewhere.
+`.git/modules`, or a linked worktree whose `commondir` points elsewhere or is missing.
+They also warn about directories that cannot be listed, as a repository could be hidden there.
 When you see such a warning:
 
 - remove nested repositories you did not create yourself, and check the
