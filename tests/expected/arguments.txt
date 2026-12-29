@@ -20,13 +20,13 @@ $ paddock stop --bogus
 paddock: error: unknown option '--bogus'
 -> 1
 $ paddock recreate
-paddock: error: usage: paddock recreate <name> | --all
+paddock: error: usage: paddock recreate <name>... | --all
 -> 1
 $ paddock recreate a --all
-paddock: error: usage: paddock recreate <name> | --all
+paddock: error: usage: paddock recreate <name>... | --all
 -> 1
 $ paddock recreate a b
-paddock: error: unexpected argument 'b'
+paddock: error: no such instance 'b' (see 'paddock list')
 -> 1
 $ paddock check
 paddock: error: usage: paddock check <name>

@@ -113,7 +113,7 @@ s_workspaces() {
 s_config() {
   ready; p create claude a "$R/ws/a"
   local l
-  for l in x bogus=1 Bad=1 relabel=q stop_on_exit=maybe mascot=maybe mouse=maybe agent_pids_limit=x agents_md=no \
+  for l in x bogus=1 Bad=1 relabel=q stop_on_exit=maybe mascot=maybe mouse=maybe bell=maybe agent_pids_limit=x agents_md=no \
     $' relabel=z # c\nagent_memory=\nproxy_cpus=2'; do echo "$l" >"$C/config"; p recreate a; done
   echo 'include x' >"$C/squid-extra.conf"; p start a; p domains a add b.org
   cat "$C/instances/a/proxy/squid.conf"
@@ -179,8 +179,8 @@ s_failures() {
   done
   fail 'start pd-a-proxy'; p start a
   fail 'stop -t 5 pd-a'; p start a; p start b; p stop --all; p stop a
-  fail 'create --name pd-a-agent'; p recreate --all
-  fail ''; p start a; p recreate a
+  fail 'create --name pd-a-agent'; p recreate --all; p recreate b a b; p recreate b gone
+  fail ''; p start a; p recreate a; p recreate a b
   del "$STUB/net/pd-a-ext"; p recreate a
   del "$STUB/vol/pd-a-home" "$STUB/net/pd-a-int"; p start a; p recreate a
   del "$STUB/img/localhost%paddock-proxy:latest"; p recreate a

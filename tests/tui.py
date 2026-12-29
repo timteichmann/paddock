@@ -7,7 +7,7 @@ directory with its own $HOME.
 
   tests/tui.py
 """
-import fcntl, os, pty, re, select, signal, struct, subprocess, sys, tempfile, termios, time
+import base64, fcntl, os, pty, re, select, signal, struct, subprocess, sys, tempfile, termios, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -53,6 +53,19 @@ class Tui:
         plain = lambda: re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\s", "", self.out.decode(errors="replace"))
         return self.until(lambda: want in plain())
 
+    def idle(self):
+        """Waits until the command in the background has ended, as only one runs
+        at a time."""
+        def runs(stat):
+            try:
+                parent = int(stat.read_text().rsplit(")", 1)[1].split()[1])
+                return parent == self.pid and os.readlink(stat.parent / "exe") == PADDOCK
+            except (OSError, IndexError, ValueError):  # it ended meanwhile
+                return False
+
+        self.until(lambda: not any(runs(p) for p in Path("/proc").glob("[0-9]*/stat")), 10)
+        self.until(lambda: False, 0.25)  # it is noticed every 0.1 s
+
     def keys(self, k):
         self.out = b""
         os.write(self.fd, k.encode())
@@ -88,6 +101,9 @@ if [[ "$1 $2" == "exec -it" ]]; then echo "session" >>"$STUB/calls"; exec "{r}/b
 """
     )
     podman.chmod(0o755)
+    curl = r / "bin/curl"
+    curl.write_text("#!/bin/bash\necho '{\"version\":\"9.9.9\"}'\n")
+    curl.chmod(0o755)
     env = {
         "HOME": str(r / "home"), "STUB": str(stub), "TERM": "xterm-256color", "LC_ALL": "C.UTF-8",
         "PATH": f"{r}/bin:{os.environ['PATH']}", "PADDOCK_DATA_DIR": str(HERE.parent / "share"),
@@ -109,6 +125,7 @@ done
     (cfg / "tools/sh/settings/quiet.env").write_text("# Says less\nQUIET=1\n")
     (cfg / "tools/sh/tool.conf").write_text("command=bash\n")
     (cfg / "images").write_text("sh=1.0.0\n")
+    (cfg / "tools/sh/Containerfile").write_text("FROM x\n")
     for i in ("sh:1.0.0", "proxy:latest"):
         (stub / f"img/localhost%paddock-{i}").write_text("built=1\n")
     line = "paddock-access 2026-01-01T00:00:01+0000 10.89.1.2 CONNECT {} 443 {} 1\n"
@@ -139,6 +156,16 @@ done
     check("... and y starts it", t.shows("is running") and "start pd-a-agent" in calls(), t.out)
     check("... and the state changes", t.shows("running"), t.out)
     t.shows("blocked.org")
+    t.keys("y")
+    path = base64.b64encode(str(r / "ws").encode())
+    check("y copies the workspace", t.until(lambda: b"\x1b]52;c;" + path + b"\x07" in t.out), t.out)
+    t.keys("i")
+    check("i shows what the instance uses", t.shows("312.5MB / 4.295GB"), t.out)
+    t.keys("i")
+    t.keys("h")
+    check("h lists the blocked hosts", t.shows("[ ]"), t.out)
+    t.keys("h")
+    t.shows("fine.org")
     t.keys("a")
     check("a asks", t.shows("allow a domain"), t.out)
     t.keys("n")
@@ -148,7 +175,10 @@ done
     t.keys("y")
     check("y allows the domain", t.until(lambda: "\nblocked.org\n" in domains()), domains())
     check("... and reloads the proxy", t.shows("proxy reloaded"), t.out)
-    time.sleep(0.3)
+    t.idle()
+    t.keys("uy")
+    check("u takes it back", t.until(lambda: "blocked.org" not in domains()), domains())
+    t.idle()
     t.keys("\ry")
     check("Enter attaches", t.until(lambda: "\nsession\n" in calls()), t.out)
     check("... without the mouse", t.out.rfind(b"\x1b[?1000l") > t.out.rfind(b"\x1b[?1000h"), t.out)
@@ -168,16 +198,24 @@ done
     t.keys("\n")
     check("Enter returns", t.shows("paddock instances"), t.out)
     t.keys("x")
-    t.shows("ends its sessions")
+    t.shows("No session is open")
     check("x asks", "stop -t 5 pd-a-agent" not in calls(), calls())
     t.keys("\r")
-    time.sleep(0.3)
+    t.idle()
     check("Enter alone is no", "stop -t 5 pd-a-agent" not in calls(), calls())
     t.keys("xk\r")
     check("k and Enter stop it", t.shows("stopped") and "stop -t 5 pd-a-agent" in calls(), t.out)
-    time.sleep(0.3)
+    t.idle()
+    other = Tui(env, "shell", "a")
+    check("another terminal opens a shell", other.until(lambda: calls().count("\nsession\n") == 2), other.out)
+    time.sleep(2.2)  # until the next look at the instances
+    t.keys("x")
+    check("x tells that this ends its session", t.shows("the open session"), t.out)
+    t.keys("n")
+    other.keys("quit\n")
+    other.ends()
     t.keys("by")
-    check("b opens a shell", t.until(lambda: calls().count("\nsession\n") == 2), t.out)
+    check("b opens a shell", t.until(lambda: calls().count("\nsession\n") == 3), t.out)
     t.keys("quit\n")
     t.shows("Press Enter")
     t.keys("\n")
@@ -186,31 +224,49 @@ done
     check("p and a ask for packages", t.shows("add packages"), t.out)
     t.keys("jq tree\r")
     check("... which are built", t.shows("RECREATE") and "needed jq tree" in calls(), t.out)
-    time.sleep(0.3)
+    t.idle()
     t.keys("-y")
     check("- removes one", t.until(lambda: "needed tree" in calls()), calls()[-300:])
-    time.sleep(0.5)
+    t.idle()
     t.keys("t y")
     check("Space turns a setting on",
           t.until(lambda: "\nquiet\n" in (cfg / "instances/a/settings.txt").read_text()), t.out)
-    time.sleep(0.5)
+    t.idle()
     t.keys("ry")
     check("r recreates", t.shows("recreated containers"), t.out)
-    time.sleep(0.3)
+    t.idle()
+    t.keys("T\x1b[B")
+    check("T shows the tools", t.shows("9.9.9"), t.out)
+    t.keys("v")
+    t.shows("Version of sh")
+    t.keys("2.0.0\r")
+    check("v builds a version", t.until(lambda: "sh=2.0.0" in (cfg / "images").read_text()), t.out)
+    check("... which the instance does not use yet", t.shows("version"), t.out)
+    t.idle()
+    t.keys("Ry")
+    check("R recreates it", t.shows("recreated containers"), t.out)
+    t.idle()
+    t.keys("Hy")
+    check("H checks the host", t.shows("problem(s),"), t.out)
+    t.keys("q")  # closes the messages
+    t.idle()
+    t.keys("Tpy")
+    check("p removes old images", t.shows("image(s) removed"), t.out)
+    t.idle()
     t.keys("la")
     check("l and a ask for a domain", t.shows("add a domain"), t.out)
     t.keys("new.org\r")
     check("... which is added", t.until(lambda: "\nnew.org\n" in domains()), domains())
-    time.sleep(0.5)
+    t.idle()
     t.keys("\x1b[F-y")
     check("- removes the selected one", t.until(lambda: "new.org" not in domains()), domains())
-    time.sleep(0.5)
+    t.idle()
     t.keys("Da")
     t.shows("Type the name")
     t.keys("\r")
     check("D removes the instance", t.until(lambda: not (cfg / "instances/a").exists()), t.out)
     check("... and the workspace stays", (r / "ws").is_dir() and t.shows("No instances yet"), t.out)
-    time.sleep(0.3)
+    t.idle()
     t.keys("qy")
     check("q quits", t.ends() == 0, t.out)
     check("... and restores the terminal", b"\x1b[?1049l" in t.out and b"\x1b[?1000l" in t.out, t.out)

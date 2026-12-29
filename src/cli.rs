@@ -268,12 +268,31 @@ fn cmd_stop(ctx: &Ctx, args: &[&str]) -> Res<()> {
 }
 
 fn cmd_recreate(ctx: &Ctx, args: &[&str]) -> Res<()> {
-    if let Some(name) = name_or_all(args, "usage: paddock recreate <name> | --all")? {
-        return ctx.existing_instance(&name)?.recreate();
+    let (mut names, mut all) = (Vec::new(), false);
+    for a in args {
+        match *a {
+            "-a" | "--all" => all = true,
+            o if o.starts_with('-') => die!("unknown option '{o}'"),
+            n if names.iter().any(|x| x == n) => {}
+            n => names.push(n.to_string()),
+        }
+    }
+    if names.is_empty() != all {
+        die!("usage: paddock recreate <name>... | --all");
+    }
+    // Before anything is recreated.
+    for n in &names {
+        ctx.existing_instance(n)?;
+    }
+    if let [name] = &names[..] {
+        return ctx.existing_instance(name)?.recreate();
+    }
+    if all {
+        // Only configured instances: leftovers without config cannot be recreated.
+        names = ctx.configured_instances();
     }
     let mut failed = 0;
-    // Only configured instances: leftovers without config cannot be recreated.
-    for n in ctx.configured_instances() {
+    for n in names {
         if let Err(e) = ctx.existing_instance(&n)?.recreate() {
             e.report();
             warn!("could not recreate '{n}'");
@@ -715,7 +734,7 @@ Usage: paddock <command> [args]
   stop <name> | --all                                 stop agent and proxy
   check <name>                                        check the workspace before using git on the host
   rm <name> [--force]                                 remove instance (workspace kept)
-  recreate <name> | --all                             recreate containers (e.g. after build)
+  recreate <name>... | --all                          recreate containers (e.g. after build)
   list                                                list instances
   tui                                                 instances and proxy log on one screen;
                                                       also without a command, on a terminal

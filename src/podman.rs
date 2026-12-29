@@ -139,6 +139,29 @@ pub fn instance_sizes() -> HashMap<String, u64> {
     sizes
 }
 
+/// What a container has used, as `podman stats` tells.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stats {
+    /// CPU time since it was started, in nanoseconds.
+    pub cpu: u64,
+    /// Used memory and its limit, e.g. "312.5MB / 4.295GB".
+    pub memory: String,
+}
+
+/// Every running container, by name.
+pub fn stats() -> HashMap<String, Stats> {
+    // Not CPUPerc: with --no-stream that is the average since the start.
+    let format = "{{.Name}}\t{{.CPUNano}}\t{{.MemUsage}}";
+    lines(&["stats", "--no-stream", "--format", format])
+        .iter()
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            let (name, cpu, memory) = (f.next()?, f.next()?, f.next()?);
+            Some((name.into(), Stats { cpu: cpu.parse().ok()?, memory: memory.trim().into() }))
+        })
+        .collect()
+}
+
 /// Bytes the files below `dir` take on disk.
 fn disk_usage(dir: &str) -> Option<u64> {
     // du exits with an error if it cannot read some directory, but still

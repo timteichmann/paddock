@@ -10,7 +10,7 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Cell, Clear, List, ListItem, Paragraph, Row, Table, Wrap};
 
-use super::app::{App, Dialog, Focus, Pane, Target};
+use super::app::{App, Dialog, Focus, Order, Pane, Target};
 use super::form::LABELS;
 use super::mascot;
 use crate::config::Summary;
@@ -19,25 +19,24 @@ use crate::proxy::Access;
 const HELP: &str = "\
 Tab          switch between the instances and the pane below
 Up/Down j/k  select; also PgUp, PgDn, Home, End
-
-Enter        attach: run the tool in the instance
-Y            attach with --yolo: the tool does not ask
+/  filter    o  sort the instances    y  copy the workspace or host
+Enter  attach: run the tool in the instance
+Y  attach with --yolo: the tool does not ask
 b  shell     c  check the workspace before using git on the host
-s  start     x  stop
-r  recreate  D  remove the instance, with its login
-n            new instance
-
-l p t        allowlist, packages, settings of the tool; Esc for the log
+s  start     x  stop       X  stop all instances
+r  recreate  R  recreate all that need it
+n  new       D  remove the instance, with its login
+h  blocked hosts: Space marks, a allows them     u  undo an allow
+T  tools: build and update their images, remove old ones
+l p t i      allowlist, packages, settings, details; Esc for the log
              a adds, - removes, Space turns a setting on or off
 In the log:
-a            allow the host of the selected denied request
-             (of the last one if none is selected)
-d  denied requests only        End  follow the log again
-
-m  messages  q  quit; instances keep running
+a  allow the host of the selected denied request, or of the last one
+Enter  details of the selected request
+/  filter by host     d  denied only     End  follow the log again
+m  messages  H  check this host    q  quit; instances keep running
 Mouse        click selects, answers or presses a key of the last line;
              hold Shift to mark text
-
 Actions ask first: y or n, or Up/Down and Enter. Esc is no.";
 
 /// Shown below the mascot.
@@ -49,7 +48,7 @@ const KEYS: [(KeyCode, &str); 8] = [
     (KeyCode::Char('s'), "s start"),
     (KeyCode::Char('x'), "x stop"),
     (KeyCode::Char('a'), "a allow"),
-    (KeyCode::Char('l'), "l allowlist"),
+    (KeyCode::Char('h'), "h blocked"),
     (KeyCode::Char('n'), "n new"),
     (KeyCode::Char('?'), "? keys"),
     (KeyCode::Char('q'), "q quit"),
@@ -59,11 +58,11 @@ const WELCOME: &str = "\
 No instances yet. An instance runs a coding agent in its own container: it sees
 one directory of yours and reaches only the domains you allow. To make one:
 
-  paddock build claude    in a shell, once: builds the images
-  n                       here: asks for the directory and the domains
+  T  shows the tools: b builds the images of one, once
+  n  asks for the directory and the domains
 
-It then shows up here, and Enter starts the agent in it. 'paddock doctor' checks
-that this host has what paddock needs.";
+It then shows up here, and Enter starts the agent in it. H checks whether
+this host has what paddock needs.";
 
 fn state_style(state: &str) -> Style {
     match state {
@@ -143,7 +142,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         message_pane(f, app, bottom);
     }
     status(f, app, keys);
-    if let Some(d) = app.dialog.take() {
+    // A filter is typed in the title of what it filters.
+    if matches!(app.dialog, Some(Dialog::Filter(_))) {
+        app.targets.clear();
+    } else if let Some(d) = app.dialog.take() {
         app.targets.clear();
         dialog(f, app, &d);
         app.dialog = Some(d);
@@ -159,18 +161,32 @@ fn entries(app: &mut App, area: Rect, offset: usize, len: usize, target: fn(usiz
 }
 
 /// Bytes in GB; a dash as long as they are not known.
-fn size(bytes: Option<&u64>) -> String {
+pub fn size(bytes: Option<&u64>) -> String {
     bytes.map_or("-".into(), |&b| format!("{:.1} GB", b as f64 / 1e9))
 }
 
 fn instances(f: &mut Frame, app: &mut App, area: Rect) {
-    let b = block(" paddock instances ".into(), app.focus == Focus::Instances);
+    let mut title = " paddock instances ".to_string();
+    if app.order != Order::Name {
+        title.push_str(&format!("by {} ", app.order.name()));
+    }
+    if app.dialog == Some(Dialog::Filter(Focus::Instances)) {
+        title.push_str(&format!("- with: {}_ - Enter keep, Esc all ", app.row_filter));
+    } else if !app.row_filter.is_empty() {
+        title.push_str(&format!("- with: {} - Esc all ", app.row_filter));
+    }
+    let b = block(title, app.focus == Focus::Instances);
     if app.rows.is_empty() {
         f.render_widget(Paragraph::new("loading ...").block(b), area);
         return;
     }
     let outdated = app.rows.iter().map(|r| r.outdated.join(",").len()).max().unwrap_or(0) as u16;
-    let rows = app.rows.iter().map(|r| {
+    let usage = area.width >= 100;
+    let checked = !app.checked.is_empty();
+    let denied = app.rows.iter().any(|r| app.unseen(&r.summary.name) > 0);
+    let visible = app.visible();
+    let len = visible.len();
+    let rows = visible.into_iter().map(|r| {
         let s = &r.summary;
         let mut cells = vec![
             Cell::new(s.name.clone()),
@@ -180,6 +196,30 @@ fn instances(f: &mut Frame, app: &mut App, area: Rect) {
             Cell::new(s.packages.to_string()),
             Cell::new(Line::from(size(app.sizes.get(&s.name))).right_aligned()),
         ];
+        if usage {
+            let u = app.usage.get(&s.name);
+            let cpu = u.and_then(|u| u.cpu).map_or("-".into(), |p| format!("{p}%"));
+            // Without the limit.
+            let memory = u.and_then(|u| u.memory.split(" / ").next()).unwrap_or("-");
+            for text in [cpu, memory.to_string()] {
+                cells.push(Cell::new(Line::from(text).right_aligned()));
+            }
+        }
+        if denied {
+            let n = Some(app.unseen(&s.name)).filter(|n| *n > 0);
+            let n = n.map_or(String::new(), |n| n.to_string());
+            cells.push(Cell::new(Line::from(n).right_aligned()).fg(Color::Red));
+        }
+        if checked {
+            let (text, ok) = app.check_result(&s.name).unwrap_or_default();
+            let cell = Cell::new(text);
+            // An agent that runs may have changed the workspace since.
+            cells.push(match (ok, s.state.as_str()) {
+                (false, _) => cell.fg(Color::Yellow),
+                (true, "running") => cell.dim(),
+                (true, _) => cell.fg(Color::Green),
+            });
+        }
         if outdated > 0 {
             cells.push(Cell::new(r.outdated.join(",")).fg(Color::Yellow));
         }
@@ -199,6 +239,18 @@ fn instances(f: &mut Frame, app: &mut App, area: Rect) {
         Constraint::Length(8),
     ];
     let mut header = vec!["NAME", "STATE", "TOOL", "DOMAINS", "PKGS", "    SIZE"];
+    if usage {
+        widths.extend([Constraint::Length(5), Constraint::Length(8)]);
+        header.extend(["  CPU", "  MEMORY"]);
+    }
+    if denied {
+        widths.push(Constraint::Length(6));
+        header.push("DENIED");
+    }
+    if checked {
+        widths.push(Constraint::Length(11));
+        header.push("CHECK");
+    }
     if outdated > 0 {
         widths.push(Constraint::Length(outdated.max(8)));
         header.push("RECREATE");
@@ -215,7 +267,7 @@ fn instances(f: &mut Frame, app: &mut App, area: Rect) {
     // Without the borders and the header.
     let inside = area.inner(Margin::new(1, 1));
     let below = Rect { y: inside.y + 1, height: inside.height.saturating_sub(1), ..inside };
-    entries(app, below, app.table.offset(), app.rows.len(), Target::Instance);
+    entries(app, below, app.table.offset(), len, Target::Instance);
 }
 
 fn access_line(a: &Access) -> Line<'_> {
@@ -236,6 +288,11 @@ fn proxy_log(f: &mut Frame, app: &mut App, area: Rect) {
     let mut title = format!(" proxy log {name} ");
     if app.denied_only {
         title.push_str("- denied only ");
+    }
+    if app.dialog == Some(Dialog::Filter(Focus::Lower)) {
+        title.push_str(&format!("- hosts with: {}_ - Enter keep, Esc all ", app.host_filter));
+    } else if !app.host_filter.is_empty() {
+        title.push_str(&format!("- hosts with: {} - Esc all ", app.host_filter));
     }
     if !app.following() {
         title.push_str("- End to follow ");
@@ -268,6 +325,26 @@ fn pane(f: &mut Frame, app: &mut App, area: Rect) {
     };
     let line = |start: Span<'static>, rest: &str| Line::from(vec![start, rest.to_string().into()]);
     let (what, keys, items): (_, _, Vec<Line>) = match app.pane {
+        Pane::Blocked => {
+            let items = app.blocked().into_iter().map(|b| {
+                let mark = if app.marked.contains(&b.host) { "[x] " } else { "[ ] " };
+                let last = b.last.get(11..19).unwrap_or(&b.last).to_string();
+                Line::from(vec![
+                    if b.problem().is_some() { "    ".into() } else { mark.into() },
+                    last.dim(),
+                    format!("{:>5}x  ", b.count).into(),
+                    b.host.clone().fg(Color::Red),
+                    format!(":{}", b.port).into(),
+                    if b.problem().is_some() { "  cannot be allowed".dim() } else { "".into() },
+                ])
+            });
+            ("blocked hosts", "Space marks, a allows", items.collect())
+        }
+        Pane::Details => {
+            let items = app.details().into_iter();
+            let items = items.map(|(what, text)| line(format!("{what:<11}").dim(), &text));
+            ("details", "live", items.collect())
+        }
         Pane::Packages => {
             let items = row.packages.iter().map(|p| p.clone().into()).collect();
             ("packages", "a add, - remove", items)
@@ -382,6 +459,40 @@ fn dialog(f: &mut Frame, app: &mut App, d: &Dialog) {
             (" new instance ".into(), plain(&format!("{text}\n{hint}\n{error}\n{keys}")))
         }
         Dialog::Help => (" keys ".into(), plain(HELP)),
+        Dialog::Filter(_) => return,
+        Dialog::Version { tool, typed, error } => (
+            " build a version ".into(),
+            plain(&format!(
+                "Version of {tool} to build. This can take minutes:\n\n{typed}_\n{error}\nEnter  build\nEsc    cancel"
+            )),
+        ),
+        Dialog::Tools(selected) => {
+            let mut lines: Vec<Line> = app
+                .images
+                .iter()
+                .enumerate()
+                .map(|(i, image)| {
+                    let built = image.built.as_deref().unwrap_or("not built");
+                    let latest = match app.latest.get(&image.tool) {
+                        _ if !image.published => String::new(),
+                        None => "looking up the latest ...".into(),
+                        Some(None) => "latest unknown".into(),
+                        Some(Some(v)) if Some(v) == image.built.as_ref() => "is the latest".into(),
+                        Some(Some(v)) => format!("latest {v}"),
+                    };
+                    let l = Line::from(format!("{:<16}{built:<16}{latest}", image.tool));
+                    if i == *selected { l.reversed() } else { l }
+                })
+                .collect();
+            if lines.is_empty() {
+                lines.push("no tools".into());
+            }
+            lines.extend(plain(
+                "\nb    build or update it\nv    build another version\np    remove old images\nEsc  close",
+            ));
+            (" tools ".into(), lines)
+        }
+        Dialog::Request(text) => (" request ".into(), plain(text)),
         Dialog::Ask(q) => {
             let choices = q.choices.iter().map(|(k, what, _)| format!("{k}  {what}"));
             let choices = choices.chain(["n  no".into()]).enumerate().map(|(i, l)| {
@@ -434,6 +545,11 @@ fn dialog(f: &mut Frame, app: &mut App, d: &Dialog) {
             Dialog::Ask(q) => i.checked_sub(texts.len() - q.choices.len() - 1).map(Target::Answer),
             Dialog::Create if i < LABELS.len() => Some(Target::Field(i)),
             Dialog::Help => None,
+            Dialog::Tools(_) if i < app.images.len() => Some(Target::Entry(i)),
+            Dialog::Tools(_) if text.starts_with(['b', 'v', 'p']) => {
+                text.chars().next().map(|c| Target::Key(KeyCode::Char(c)))
+            }
+            Dialog::Request(_) if text.starts_with("a  ") => Some(Target::Key(KeyCode::Char('a'))),
             _ if text.starts_with("Enter  ") => Some(Target::Key(KeyCode::Enter)),
             _ if text.starts_with("Esc  ") => Some(Target::Key(KeyCode::Esc)),
             _ => None,
@@ -455,8 +571,8 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
-    use super::super::app::Action;
     use super::super::app::tests::{access, app, press};
+    use super::super::app::{Action, Image, Usage};
     use super::super::form::Tool;
     use super::*;
 
@@ -471,8 +587,8 @@ mod tests {
     #[test]
     fn main_screen() {
         let mut a = app();
-        a.add_access(access("CONNECT api.anthropic.com 443 TCP_TUNNEL 200"));
-        a.add_access(access("CONNECT example.com 443 TCP_DENIED 403"));
+        a.add_access("api", access("CONNECT api.anthropic.com 443 TCP_TUNNEL 200"));
+        a.add_access("api", access("CONNECT example.com 443 TCP_DENIED 403"));
         a.message("$ paddock start api");
         a.sizes.insert("api".into(), 2_345_678_901);
         let s = screen(&mut a, 90, 20);
@@ -513,7 +629,7 @@ mod tests {
         let run = |args: &[&str]| Some(Action::Run(args.iter().map(|s| s.to_string()).collect()));
         let mut a = app();
         for i in 0..50 {
-            a.add_access(access(&format!("CONNECT h{i}.org 443 TCP_DENIED 403")));
+            a.add_access("api", access(&format!("CONNECT h{i}.org 443 TCP_DENIED 403")));
         }
         click(&mut a, "web ");
         assert_eq!(a.table.selected(), Some(1));
@@ -528,6 +644,9 @@ mod tests {
         assert_eq!((a.table.selected(), a.focus), (Some(1), Focus::Instances));
         click(&mut a, "api ");
         click(&mut a, "h43.org");
+        press(&mut a, "\n");
+        click(&mut a, "a    allow the host");
+        a.key(KeyCode::Esc.into());
         click(&mut a, "a allow");
         // Only the answers can be clicked now, not what is around them.
         assert_eq!((click(&mut a, "Let 'api'"), click(&mut a, "web ")), (None, None));
@@ -561,7 +680,7 @@ mod tests {
     fn long_answers_can_be_clicked() {
         let mut a = app();
         let host = format!("{}.org", ["a".repeat(60), "b".repeat(60)].join("."));
-        a.add_access(access(&format!("CONNECT {host} 443 TCP_DENIED 403")));
+        a.add_access("api", access(&format!("CONNECT {host} 443 TCP_DENIED 403")));
         press(&mut a, "a");
         let click = MouseEventKind::Down(MouseButton::Left);
         assert_eq!((mouse(&mut a, click, "n  no"), a.dialog.clone()), (None, None));
@@ -612,6 +731,87 @@ mod tests {
     }
 
     #[test]
+    fn log_filter() {
+        let mut a = app();
+        a.add_access("api", access("CONNECT x.org 443 TCP_DENIED 403"));
+        press(&mut a, "\t/y");
+        let s = screen(&mut a, 90, 20);
+        assert!(s.contains("hosts with: y_ ") && s.contains("no requests"), "{s}");
+        press(&mut a, "\n\to/we");
+        let s = screen(&mut a, 90, 20);
+        assert!(s.contains("by state - with: we_ ") && !s.contains("api "), "{s}");
+    }
+
+    #[test]
+    fn denied_column() {
+        let mut a = app();
+        assert!(!screen(&mut a, 90, 20).contains("DENIED"));
+        a.add_access("web", access("CONNECT x.org 443 TCP_DENIED 403"));
+        let s = screen(&mut a, 90, 20);
+        assert!(s.contains("SIZE  DENIED  WORK") && s.contains("-       1  /home"), "{s}");
+    }
+
+    #[test]
+    fn blocked_hosts() {
+        let mut a = app();
+        a.add_access("api", access("CONNECT x.org 443 TCP_DENIED 403"));
+        a.add_access("api", access("CONNECT x.org 443 TCP_DENIED 403"));
+        a.add_access("api", access("CONNECT 1.2.3.4 443 TCP_DENIED 403"));
+        press(&mut a, "h ");
+        let s = screen(&mut a, 90, 20);
+        println!("{s}");
+        assert!(s.contains("[x] 10:00:00    2x  x.org:443"));
+        assert!(s.contains("    10:00:00    1x  1.2.3.4:443  cannot be allowed"));
+    }
+
+    #[test]
+    fn usage() {
+        let mut a = app();
+        let usage = Usage { cpu: Some(145), memory: "312.5MB / 4.295GB".into() };
+        a.usage.insert("api".into(), usage);
+        a.cpu_limit = "8".into();
+        a.rows[0].sessions = 2;
+        press(&mut a, "i");
+        let s = screen(&mut a, 120, 20);
+        println!("{s}");
+        assert!(s.contains("  145%   312.5MB  /home") && s.contains("    -         -  /home"));
+        assert!(s.contains("State      running, 2 open sessions"));
+        assert!(s.contains("CPU        145% of a core, limited to 8 cores"));
+        assert!(!screen(&mut a, 90, 20).contains("MEMORY"));
+    }
+
+    #[test]
+    fn check_column() {
+        let mut a = app();
+        assert!(!screen(&mut a, 90, 20).contains("CHECK"));
+        press(&mut a, "cy");
+        a.output("paddock: warning: x".into());
+        a.finished(false);
+        let s = screen(&mut a, 90, 20);
+        assert!(s.contains("CHECK") && s.contains("1 warn now   /home"), "{s}");
+    }
+
+    fn image(tool: &str, built: Option<&str>) -> Image {
+        Image { tool: tool.into(), built: built.map(String::from), published: true }
+    }
+
+    #[test]
+    fn tools() {
+        let mut a = app();
+        a.images = vec![image("claude", Some("2.0.0")), image("codex", None)];
+        a.latest.insert("claude".into(), Some("2.1.0".into()));
+        press(&mut a, "T");
+        let s = screen(&mut a, 90, 20);
+        println!("{s}");
+        assert!(s.contains("claude          2.0.0           latest 2.1.0"));
+        assert!(s.contains("codex           not built       looking up"));
+        let click = MouseEventKind::Down(MouseButton::Left);
+        mouse(&mut a, click, "codex ");
+        mouse(&mut a, click, "b    build");
+        assert!(screen(&mut a, 90, 20).contains("the latest version of codex"));
+    }
+
+    #[test]
     fn sizes() {
         assert_eq!([None, Some(&0), Some(&1_960_000_000)].map(size), ["-", "0.0 GB", "2.0 GB"]);
     }
@@ -641,7 +841,7 @@ mod tests {
     #[test]
     fn control_characters_are_not_drawn() {
         let mut a = app();
-        a.add_access(access("CONNECT x\u{1b}[2J\u{7}.org 443 TCP_DENIED 403"));
+        a.add_access("api", access("CONNECT x\u{1b}[2J\u{7}.org 443 TCP_DENIED 403"));
         a.message("bad \u{1b}[31m");
         assert!(!screen(&mut a, 90, 20).contains(|c: char| c.is_control() && c != '\n'));
     }
@@ -668,12 +868,13 @@ mod tests {
     fn small_screens_and_all_dialogs() {
         for (w, h) in [(1, 1), (10, 5), (40, 10), (200, 60)] {
             for keys in [
-                "", "?", "m", "x", "a", "Y", "r", "D", "l", "la", "p", "pa", "p-", "t", "t ", "n",
-                "q", "\n",
+                "", "?", "m", "x", "a", "h", "h a", "/", "/ex", "\t/ex", "\t^\n", "Y", "r", "D",
+                "l", "la", "p", "pa", "p-", "i", "T", "Tb", "TV", "Tp", "t", "t ", "n", "q", "\n",
             ] {
                 let mut a = app();
                 a.tools = vec![Tool { name: "claude".into(), settings: vec![] }];
-                a.add_access(access("CONNECT example.com 443 TCP_DENIED 403"));
+                a.images = vec![image("claude", Some("2.0.0"))];
+                a.add_access("api", access("CONNECT example.com 443 TCP_DENIED 403"));
                 press(&mut a, keys);
                 screen(&mut a, w, h);
             }
@@ -681,6 +882,6 @@ mod tests {
         let mut a = App::new();
         assert!(screen(&mut a, 80, 24).contains("loading"));
         a.set_rows(Vec::new());
-        assert!(screen(&mut a, 80, 24).contains("paddock build claude"));
+        assert!(screen(&mut a, 80, 24).contains("b builds the images"));
     }
 }

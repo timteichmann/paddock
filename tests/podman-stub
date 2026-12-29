@@ -79,6 +79,8 @@ case "$1 ${2-}" in
       done
       echo "${out:-[}]"
     else list ctr "$@"; fi ;;
+  "stats "*) # one core busy all the time
+    for f in "$STUB"/run/*; do printf '%s\t%s\t%s\n' "${f##*/}" "$(date +%s%N)" "312.5MB / 4.295GB"; done ;;
   "network ls") list net "$@" ;;
   "volume ls")
     if [[ $* == *"--format json"* ]]; then

@@ -11,7 +11,7 @@
 | `attach <name> [--yolo] [-- tool args]` | runs the tool's command; starts the instance if needed, see [Sessions](#sessions). `--yolo` adds the tool's `yolo_args` (for Claude Code `--dangerously-skip-permissions`) and prints a warning |
 | `shell <name>` | bash in the agent as the unprivileged user |
 | `rm <name> [--force]` | removes containers, networks, home volume and config. Never touches the workspace |
-| `recreate <name>` | recreates containers, e.g. after `build` of a new version. Keeps the home volume (login) |
+| `recreate <name>...` | recreates containers, e.g. after `build` of a new version. Keeps the home volume (login). With several names it continues past failures, like `--all` |
 | `recreate --all` | recreates every instance; continues past failures and exits 1 if any. Like `recreate <name>`, it ends running sessions and leaves the instances stopped |
 | `list` | name, state, tool, number of extra domains and packages, workspace |
 | `domains <name> list\|add\|rm\|edit` | live reload via `squid -k reconfigure`, no restarts |
@@ -33,28 +33,43 @@ lower one follows the proxy log of the selected instance.
 | Key | Action |
 | --- | --- |
 | `Tab`, `Up`/`Down` or `k`/`j` | switch between the panes, select |
-| `Enter`, `Y`, `b` | attach, attach with `--yolo`, open a shell |
+| `Enter`, `Y`, `b` | attach, attach with `--yolo`, open a shell. In the log, `Enter` shows the details of the selected request instead |
 | `s`, `x`, `r` | start, stop, recreate |
+| `y` | copy the workspace of the instance, or the selected host, domain or name in the lower pane. The terminal has to support OSC 52 |
+| `T` | the tools with their built and latest versions: `b` builds or updates the images of one, `v` builds a version you type, `p` removes old images |
+| `H` | check this host, as `paddock doctor` does |
+| `X` | stop all instances |
+| `R` | recreate all instances that need it, see `RECREATE` |
 | `c` | check the workspace |
 | `n`, `D` | create an instance; remove it (asks for its name) |
 | `a` | allow the host of the selected denied request, or of the last denied one |
-| `l`, `p`, `t` | show the allowlist, packages or tool settings; `Esc` returns to the log |
+| `h` | show the blocked hosts, once each with the number of requests: `Space` marks some, `a` allows them |
+| `u` | take back what was allowed last; again for the one before, back to the start of the TUI |
+| `l`, `p`, `t`, `i` | show the allowlist, packages, tool settings or details such as the CPU and memory in use; `Esc` returns to the log |
 | `a`, `-`, `Space` | in these lists: add, remove, turn a setting on or off |
+| `/` | show only what contains the text you type: instances by name, tool or workspace, or requests by host, whichever pane is selected. `Esc` shows all again |
+| `o` | sort the instances by name, state or new denied requests |
 | `d`, `m`, `?`, `q` | denied requests only, all messages, help, quit |
 
 - Every action asks first: `y` or `n`, or select the answer and press `Enter`. `Ctrl-C`
   quits at once. Instances keep running.
-- The agent chooses which hosts show up in the log, so check the name before you allow
+- The agent chooses which hosts show up as denied, so check the name before you allow
   one.
 - The mouse selects, answers and scrolls. Most terminals mark text while `Shift` is
   held. `mouse=no` in `~/.config/paddock/config` turns it off.
+- `DENIED` counts the denied requests of an instance since you last selected it.
+  With `bell=yes` in the config, the terminal also rings at each new one.
+- `CPU` (100% is one core) and `MEMORY` are shown on terminals wide enough. The CPU
+  limit in the details is that of the config, which applies from the next recreate on.
+- `CHECK` is the result of the last check (`c`) since the TUI was opened, and its age. It
+  is dim while the instance runs, as the agent can change the workspace at any time.
 - `SIZE` is the image, what the containers wrote and the home volume, counted once a
   minute. Instances of the same tool version share their image.
 - `RECREATE` names what changed since the containers were created: packages, settings
   or the version of the tool. It does not notice an image rebuilt with `--refresh`.
 
-The TUI runs the commands above. Images are built with `paddock build` only. In scripts
-and pipes, `paddock` without a command prints the help.
+The TUI runs the commands above. `T` asks the npm registry for the latest versions, once
+each. In scripts and pipes, `paddock` without a command prints the help.
 
 ## Sessions
 
