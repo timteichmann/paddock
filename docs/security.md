@@ -40,6 +40,8 @@ other tools on a workspace the agent can write to.
 - The agent can change any file in the workspace. Review its changes before
   you run them on the host: build files, scripts, tests, `.envrc`, editor
   settings and the like run with your full permissions there.
+- The TUI can open a shell of the host next to the agent (`split_width`). The agent
+  cannot reach it or its tmux, but what you type there runs with your permissions.
 - Kernel and Podman escapes are out of scope; use a VM for untrusted code.
 
 ## Workspace paths
@@ -51,6 +53,8 @@ other tools on a workspace the agent can write to.
 - the paddock config dir, the data dir or the directory of the `paddock`
   program (e.g. a checkout you run `target/release/paddock` from)
 - `$XDG_CONFIG_HOME`, `$XDG_DATA_HOME`, `$XDG_RUNTIME_DIR` and Podman's storage
+- tmux's sockets, `tmux-<uid>` in `/tmp` and `$TMUX_TMPDIR`: with one, the agent could
+  type into your shells. So `/tmp` itself is refused, but not a directory in it
 - another instance's workspace (two instances may share the same
   workspace; on SELinux hosts this needs `relabel=z`)
 

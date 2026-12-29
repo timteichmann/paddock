@@ -99,6 +99,7 @@ s_workspaces() {
     "$R/ws" "$R/ws/a/b"; do p create claude b "$w"; done
   ln -s "$R/ws/a/in" "$R/link"; p create claude b "$R/link/x"
   ln -s "$HOME/.config" "$R/link2"; p create claude b "$R/link2/x"
+  TMUX_TMPDIR=$R/ws/t p create claude b "$R/ws/t"
   echo >"$R/file"; p create claude b "$R/file"
   p create claude b "$R/ws/x/../b c"; p create claude c "$R/ws/a"
   mv "$R/ws/a" "$R/ws/a2"; p start a
@@ -113,7 +114,7 @@ s_workspaces() {
 s_config() {
   ready; p create claude a "$R/ws/a"
   local l
-  for l in x bogus=1 Bad=1 relabel=q stop_on_exit=maybe mascot=maybe mouse=maybe bell=maybe agent_pids_limit=x agents_md=no \
+  for l in x bogus=1 Bad=1 relabel=q stop_on_exit=maybe mascot=maybe mouse=maybe bell=maybe agent_pids_limit=x split_width=x agents_md=no \
     $' relabel=z # c\nagent_memory=\nproxy_cpus=2'; do echo "$l" >"$C/config"; p recreate a; done
   echo 'include x' >"$C/squid-extra.conf"; p start a; p domains a add b.org
   cat "$C/instances/a/proxy/squid.conf"
@@ -345,7 +346,7 @@ s_terminal() {
 # ------------------------------------------------------------------- driver --
 # Replaces what differs between runs and machines; shows control characters.
 normalize() {
-  sed -E "s#$R/tmp/paddock\.[0-9a-f]+(/list\.txt)?#TMP#g; s#$R#ROOT#g; s#$PADDOCK_DATA_DIR#DATA#g
+  sed -E "s#/tmux-$UID#/tmux-UID#g; s#$R/tmp/paddock\.[0-9a-f]+(/list\.txt)?#TMP#g; s#$R#ROOT#g; s#$PADDOCK_DATA_DIR#DATA#g
     s/(PADDOCK_SESSION=|_ )[0-9a-f]{16}/\1ID/g; s/--user $(id -u):$(id -g) /--user UID:GID /
     s/^paddock [0-9]+\.[0-9]+\.[0-9]+[^ ]*/paddock VERSION/" | cat -v
 }
@@ -356,7 +357,7 @@ run_one() { # scenario
   mkdir -p "$R"/{home,tmp,stub,bin}
   ln -s "$HERE/podman-stub" "$R/bin/podman"
   export HOME=$R/home TMPDIR=$R/tmp STUB=$R/stub PATH=$R/bin:$PATH
-  unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_RUNTIME_DIR EDITOR VISUAL TERM COLORTERM
+  unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_RUNTIME_DIR TMUX_TMPDIR EDITOR VISUAL TERM COLORTERM
   : >"$STUB/.paddock-stub"
   hash -r
   # Never run the scenarios with a real podman.

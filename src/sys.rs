@@ -33,6 +33,15 @@ pub fn read_write_ok(path: &Path) -> bool {
     unsafe { libc::access(p.as_ptr(), libc::R_OK | libc::W_OK) == 0 }
 }
 
+/// Waits up to `ms` milliseconds for input on stdin, or for a signal. False if
+/// the terminal is gone.
+pub fn wait_for_input(ms: i32) -> bool {
+    let mut fd = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+    // SAFETY: fd is one valid pollfd.
+    let n = unsafe { libc::poll(&mut fd, 1, ms) };
+    n <= 0 || fd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) == 0
+}
+
 /// Points stdin, stdout and stderr at /dev/null.
 pub fn detach_stdio() {
     if let Ok(null) = File::options().read(true).write(true).open("/dev/null") {
@@ -50,6 +59,12 @@ pub fn is_ignored(sig: i32) -> bool {
         let mut old: libc::sigaction = std::mem::zeroed();
         libc::sigaction(sig, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_IGN
     }
+}
+
+/// Takes back the handler of signal `sig`.
+pub fn reset_signal(sig: i32) {
+    // SAFETY: SIG_DFL installs no handler.
+    unsafe { libc::signal(sig, libc::SIG_DFL) };
 }
 
 /// Ignores signal `sig`, also in commands started from now on.

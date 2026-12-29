@@ -19,7 +19,8 @@ arch=('x86_64' 'aarch64')
 url='https://github.com/timteichmann/paddock'
 license=('GPL-2.0-or-later')
 depends=('coreutils' 'curl' 'findutils' 'glibc' 'libgcc' 'netavark' 'podman>=4.4' 'shadow')
-optdepends=('bash-completion: tab completion for paddock')
+optdepends=('bash-completion: tab completion for paddock'
+            'tmux: a shell of the host next to the agent in the TUI')
 makedepends=('cargo' 'git')
 options=('!debug')
 install=paddock.install

@@ -10,6 +10,7 @@
 mod app;
 mod form;
 mod mascot;
+mod split;
 mod view;
 mod worker;
 
@@ -23,11 +24,14 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{self, KeyEventKind};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::style::Print;
-use ratatui::crossterm::terminal::{Clear, ClearType, EnterAlternateScreen, enable_raw_mode};
+use ratatui::crossterm::terminal::{
+    Clear, ClearType, EnterAlternateScreen, enable_raw_mode, size as size_of_terminal,
+};
 use ratatui::{DefaultTerminal, Terminal};
 
 use crate::config::Ctx;
 use crate::signals;
+use crate::sys;
 use crate::ui::{Fail, Res, err_line};
 use app::{Action, App};
 use form::Place;
@@ -107,8 +111,19 @@ pub fn run(ctx: Ctx) -> Res<()> {
     if mouse {
         let _ = capture_mouse(false);
     }
-    ratatui::restore();
-    r
+    // ratatui reports errors on stderr, which panics if that is gone too.
+    let open = check_terminal();
+    if open.is_err() {
+        sys::detach_stdio();
+    }
+    let _ = ratatui::try_restore();
+    // Drawing may have failed first if the terminal is gone.
+    open.and(r)
+}
+
+/// Fails if the terminal was closed. SIGHUP may arrive only later.
+fn check_terminal() -> Res<()> {
+    if sys::wait_for_input(0) { Ok(()) } else { Err(Fail::silent(128 + libc::SIGHUP)) }
 }
 
 /// Turns reports of clicks and the wheel on or off. Not with crossterm's
@@ -153,6 +168,12 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>, mouse: bool) -> Res<
     let wake = worker::poll(ctx.clone(), &tx);
     let mut logs = Logs::default();
     let mut redraw = true;
+    // crossterm loses keys that arrive together with SIGWINCH, until the next
+    // key. The first poll sets its handler; without it, the loop below looks at
+    // the size.
+    event::poll(Duration::ZERO)?;
+    sys::reset_signal(libc::SIGWINCH);
+    let mut size = None;
     loop {
         signals::check()?;
         while let Ok(e) = events.try_recv() {
@@ -190,12 +211,19 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>, mouse: bool) -> Res<
             rang = Some(Instant::now());
         }
         redraw |= app.animate(SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default());
+        let now = size_of_terminal().ok();
+        redraw |= now != size;
+        size = now;
         if redraw {
             terminal.draw(|f| view::draw(f, &mut app))?;
             redraw = false;
         }
         // Read here and not in a thread, which would take input from sessions.
-        if !event::poll(Duration::from_millis(100))? {
+        // crossterm would read a terminal that was closed forever.
+        check_terminal()?;
+        // Has the rest of what was read before, so wait only without that.
+        if !event::poll(Duration::ZERO)? {
+            sys::wait_for_input(100);
             continue;
         }
         redraw = true;
@@ -217,7 +245,7 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>, mouse: bool) -> Res<
                 if mouse {
                     capture_mouse(false)?;
                 }
-                session(terminal, &args)?;
+                session(terminal, &ctx, &args)?;
                 if mouse {
                     capture_mouse(true)?;
                 }
@@ -236,22 +264,33 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>, mouse: bool) -> Res<
 }
 
 /// Hands the terminal to `paddock attach` or `shell`, then takes it back.
-fn session(terminal: &mut DefaultTerminal, args: &[String]) -> Res<()> {
+fn session(terminal: &mut DefaultTerminal, ctx: &Ctx, args: &[String]) -> Res<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    ratatui::restore();
-    let status = worker::paddock(&args)
+    let _ = ratatui::try_restore();
+    let split = split::command(ctx, &args);
+    let is_split = matches!(split, Ok(Some(_)));
+    let status = split
+        .and_then(|c| c.map_or_else(|| worker::paddock(&args), Ok))
         .and_then(|mut c| c.status().map_err(Fail::from))
         .inspect_err(Fail::report);
     signals::forget_interrupt();
     signals::check()?;
     // The session's last output can hold warnings about the workspace.
-    let how = match status {
+    let how = match &status {
         Ok(s) if !s.success() => format!(" with {s}"),
         _ => String::new(),
     };
-    err_line(&format!("\nSession of '{}' ended{how}. Press Enter to return to paddock.", args[1]));
-    let _ = stdin().read_line(&mut String::new());
+    // The pane of the agent has asked already.
+    if !(is_split && status.is_ok_and(|s| s.success())) {
+        err_line(&format!(
+            "\nSession of '{}' ended{how}. Press Enter to return to paddock.",
+            args[1]
+        ));
+        let _ = stdin().read_line(&mut String::new());
+    }
     signals::forget_interrupt();
+    signals::check()?;
+    check_terminal()?;
     enable_raw_mode()?;
     execute!(stdout(), EnterAlternateScreen, Clear(ClearType::All))?;
     // A new one draws everything. Not terminal.clear(): that asks the terminal

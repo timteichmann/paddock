@@ -63,6 +63,7 @@ treats them as fatal.
 | `mouse` | `yes` | use the mouse in the TUI |
 | `bell` | `no` | ring the terminal's bell in the TUI when a request is denied |
 | `mascot` | `yes` | show the horse in the TUI |
+| `split_width` | `160` | columns from which attach in the TUI, in tmux, also shows a shell of the host, see [Usage](usage.md#a-shell-of-the-host-next-to-the-agent); empty: neither tmux nor the shell |
 
 Changed limits and `env` files take effect with `paddock recreate <name>`.
 
