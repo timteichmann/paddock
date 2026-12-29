@@ -36,14 +36,19 @@ p() {
   "$PADDOCK" "$@" 2>&1 </dev/null
   echo "-> $?"
 }
-# Waits until podman was called with text $1, for the $2nd time. Not for some time:
-# tail tells when there is a new line. The limit is only for a test that would hang.
+# Waits until podman was called for the $2nd time with a command like pattern $1.
+# Not for some time: tail tells when there is a new line. The limit is only for a
+# test that would hang.
 called() {
-  local calls tail
+  local calls tail line left=${2:-1}
   exec {calls}< <(exec timeout 60 tail -n +1 -f "$STUB/calls")
   tail=$!
-  grep -qm "${2:-1}" -- "$1" <&"$calls" || echo "not called: $1"
-  kill "$tail"; exec {calls}<&-
+  while ((left > 0)) && IFS= read -r line <&"$calls"; do
+    # shellcheck disable=SC2053
+    [[ $line != $1 ]] || left=$((left - 1))
+  done
+  ((left == 0)) || echo "not called: $1"
+  kill "$tail" 2>/dev/null; exec {calls}<&-
 }
 # Deletes files and directories below $R.
 del() {
@@ -318,7 +323,7 @@ s_two_sessions() {
   mkfifo "$R/in"; "$PADDOCK" shell a <"$R/in" >/dev/null 2>&1 &
   local first=$!
   exec 5>"$R/in"
-  called "pd-a-agent bash $"
+  called "*pd-a-agent bash "
   p shell a 5>&-; p list; exec 5>&-; wait "$first"; echo "-> $?"; p list
 }
 
@@ -331,9 +336,9 @@ s_signals() {
     echo "== $sig"
     "$PADDOCK" shell a <"$R/in" >/dev/null 2>&1 & pid=$!
     exec 5>"$R/in"
-    called "pd-a-agent bash $" $((++n))
+    called "*pd-a-agent bash " $((++n))
     # The stub's hangup does nothing in the "container": end its shell.
-    kill "-$sig" "$pid"; called "kill -HUP" $((2 * n - 1)); exec 5>&-; wait "$pid"; echo "-> $?"; p list
+    kill "-$sig" "$pid"; called "*kill -HUP*" $((2 * n - 1)); exec 5>&-; wait "$pid"; echo "-> $?"; p list
   done
 }
 
