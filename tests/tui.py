@@ -24,13 +24,13 @@ def check(what, ok, detail=""):
 
 
 class Tui:
-    def __init__(self, env):
+    def __init__(self, env, *args):
         self.out = b""
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             # Ignored in background jobs of a shell, which sessions would inherit.
             signal.signal(signal.SIGINT, signal.SIG_DFL)
-            os.execve(PADDOCK, [PADDOCK, "tui"], env)
+            os.execve(PADDOCK, [PADDOCK, *args], env)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
 
     def until(self, cond, timeout=5):
@@ -118,7 +118,7 @@ done
     p = subprocess.run([PADDOCK, "tui"], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
     check("refuses to run without a terminal", p.returncode == 1 and "needs a terminal" in p.stderr, p)
 
-    t = Tui(env)
+    t = Tui(env, "tui")
     check("shows the instance", t.shows("created"), t.out)
     check("shows the log", t.shows("blocked.org"), t.out)
     t.keys("s")
@@ -182,15 +182,15 @@ done
     t.shows("Type the name")
     t.keys("\r")
     check("D removes the instance", t.until(lambda: not (cfg / "instances/a").exists()), t.out)
-    check("... and the workspace stays", (r / "ws").is_dir() and t.shows("instances; create one"), t.out)
+    check("... and the workspace stays", (r / "ws").is_dir() and t.shows("No instances yet"), t.out)
     time.sleep(0.3)
     t.keys("q")
     check("q quits", t.ends() == 0, t.out)
     check("... and restores the terminal", b"\x1b[?1049l" in t.out, t.out)
 
     t = Tui(env)
-    # Not the first letters: those shared with "loading ..." are not drawn again.
-    t.shows("instances; create one")
+    # Not the first line: letters shared with "loading ..." are not drawn again.
+    check("plain paddock opens the TUI", t.shows("paddock create claude web"), t.out)
     t.out = b""
     os.kill(t.pid, signal.SIGTERM)
     check("SIGTERM ends it", t.ends() == 143, t.out)

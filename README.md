@@ -145,7 +145,7 @@ own home volume `pd-web-home` and survives `stop`/`start` and `recreate`
 | `domains <name> list\|add\|rm\|edit` | live reload via `squid -k reconfigure`, no restarts |
 | `packages <name> list\|add\|rm\|edit` | extra pacman packages for this instance, see [Per-instance packages](#per-instance-packages). Takes effect on `recreate` |
 | `settings <name> list\|on\|off` | tool settings for this instance, e.g. `remote-control`, see [Per-instance settings](#per-instance-settings). Takes effect on `recreate` |
-| `tui` | instances and the live proxy log on one screen, see [TUI](#tui) |
+| `tui` | instances and the live proxy log on one screen, see [TUI](#tui). Also without a command, on a terminal |
 | `logs <name> [-f] [-n N] [--raw]` | `TIME ALLOWED/DENIED METHOD host:port (squid-code status)` |
 | `build <tool> [--version X] [--refresh]` | builds proxy, base and tool image. Without `--version`, the latest version of the tool's npm package is resolved and pinned. `--refresh` rebuilds without the layer cache, to pick up current Arch packages |
 | `prune` | removes tool images of versions other than the current one and untagged images left by rebuilds. Images a container still uses are kept: run `recreate --all` first to switch the instances |
@@ -155,7 +155,8 @@ own home volume `pd-web-home` and survives `stop`/`start` and `recreate`
 
 ### TUI
 
-`paddock tui` lists the instances and follows the proxy log of the selected one. `Tab` switches between the two, `?` shows all keys:
+`paddock` without a command (or `paddock tui`) lists the instances and follows the
+proxy log of the selected one. `Tab` switches between the two, `?` shows all keys:
 
 - `Enter` attaches, `Y` attaches with `--yolo` after asking, `b` opens a shell. The
   session gets the whole terminal, and the TUI is back when it ends.
@@ -175,7 +176,8 @@ image rebuilt with the same version (`build --refresh`).
 
 The TUI runs the commands above, so it does what they do; their warnings appear
 under the log. To create instances or change packages and settings, use the
-commands. `cargo build --release --no-default-features` builds paddock without the TUI and
+commands. In scripts and pipes, `paddock` without a command prints the help.
+`cargo build --release --no-default-features` builds paddock without the TUI and
 most of its dependencies.
 
 ### Stopping

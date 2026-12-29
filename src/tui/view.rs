@@ -36,6 +36,16 @@ End          follow the log again
 m            all messages
 q            quit; instances keep running";
 
+const WELCOME: &str = "\
+No instances yet. An instance runs a coding agent in its own container: it sees
+one directory of yours and reaches only the domains you allow. To make one:
+
+  paddock build claude                    once, builds the images
+  paddock create claude web ~/src/web     an instance 'web' for that directory
+
+It then shows up here, and Enter starts the agent in it. 'paddock doctor' checks
+that this host has what paddock needs.";
+
 fn state_style(state: &str) -> Style {
     match state {
         "running" => Style::new().fg(Color::Green),
@@ -65,6 +75,7 @@ fn message_line(m: &str) -> Line<'static> {
 pub fn draw(f: &mut Frame, app: &mut App) {
     // Borders and header around the rows, at most 40% of the screen.
     let table = (app.rows.len() as u16 + 3).clamp(4, (f.area().height * 2 / 5).max(4));
+    let table = if app.loaded && app.rows.is_empty() { 0 } else { table };
     let messages = if app.messages.is_empty() { 0 } else { 6 };
     let [top, log, bottom, keys] = Layout::vertical([
         Constraint::Length(table),
@@ -73,11 +84,16 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Constraint::Length(1),
     ])
     .areas(f.area());
-    instances(f, app, top);
-    if app.allowlist {
-        allowlist(f, app, log)
+    if table == 0 {
+        f.render_widget(
+            Paragraph::new(WELCOME)
+                .block(block(" paddock ".into(), true))
+                .wrap(Wrap { trim: false }),
+            log,
+        );
     } else {
-        proxy_log(f, app, log)
+        instances(f, app, top);
+        if app.allowlist { allowlist(f, app, log) } else { proxy_log(f, app, log) }
     }
     if messages > 0 {
         message_pane(f, app, bottom);
@@ -91,12 +107,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 fn instances(f: &mut Frame, app: &mut App, area: Rect) {
     let b = block(" paddock instances ".into(), app.focus == Focus::Instances);
     if app.rows.is_empty() {
-        let text = if app.loaded {
-            "no instances; create one with 'paddock create <tool> <name> <path>'"
-        } else {
-            "loading ..."
-        };
-        f.render_widget(Paragraph::new(text).block(b), area);
+        f.render_widget(Paragraph::new("loading ...").block(b), area);
         return;
     }
     let outdated = app.rows.iter().map(|r| r.outdated.join(",").len()).max().unwrap_or(0) as u16;
@@ -398,6 +409,9 @@ mod tests {
                 screen(&mut a, w, h);
             }
         }
-        screen(&mut App::new(), 80, 24);
+        let mut a = App::new();
+        assert!(screen(&mut a, 80, 24).contains("loading"));
+        a.set_rows(Vec::new());
+        assert!(screen(&mut a, 80, 24).contains("paddock create claude"));
     }
 }

@@ -26,7 +26,8 @@ Usage: paddock <command> [args]
   rm <name> [--force]                                 remove instance (workspace kept)
   recreate <name> | --all                             recreate containers (e.g. after build)
   list                                                list instances
-  tui                                                 instances and proxy log on one screen
+  tui                                                 instances and proxy log on one screen;
+                                                      also without a command, on a terminal
   domains <name> list|add|rm|edit [domain...]         manage the instance allowlist
   packages <name> list|add|rm|edit [package...]       manage the instance's extra packages
   settings <name> list|on|off [setting...]            turn tool settings on or off (e.g. remote-control)
