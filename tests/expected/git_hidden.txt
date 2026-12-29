@@ -49,6 +49,16 @@ paddock: warning: ROOT/ws/a/.git/branches defines remotes; fetch and push on the
 $ paddock check a
 paddock: warning: ROOT/ws/a/.git/remotes defines remotes; fetch and push on the host use the URLs there for remotes that ROOT/ws/a/.git/config does not have. Check them, or remove ROOT/ws/a/.git/remotes
 -> 1
+$ paddock check a
+paddock: warning: ROOT/ws/a/.git/modules has submodule repositories; their config and hooks are writable by the agent. Check them before using git on the host
+-> 1
+$ paddock check a
+paddock: warning: nested git repositories in ROOT/ws/a (.git/x): their config and hooks are writable by the agent, and git on the host runs them, also from 'git status' in ROOT/ws/a. See 'Git' in the paddock README before using git there
+paddock: warning: ROOT/ws/a/.git/modules has submodule repositories; their config and hooks are writable by the agent. Check them before using git on the host
+-> 1
+$ paddock check a
+paddock: warning: directories in ROOT/ws/a that cannot be listed (.git/modules .git/worktrees): a git repository in them stays hidden from this check, but git on the host can run what is configured there. Make them readable (chmod u+r) and check again before using git there
+-> 1
 === podman
 network create --internal --disable-dns -o isolate=true --label paddock.instance=a pd-a-int 
 network create -o isolate=true --label paddock.instance=a pd-a-ext 
@@ -80,8 +90,12 @@ create --name pd-b-agent --label paddock.instance=b --init --stop-timeout 5 --us
 -rw-r--r-- ROOT/home/.config/paddock/instances/b/settings.txt -> 
 -rw-r--r-- ROOT/home/.config/paddock/instances/b/tool -> 
 -rw-r--r-- ROOT/home/.config/paddock/instances/b/workspace -> 
+-rw-r--r-- ROOT/ws/a/.git/HEAD -> 
 -rw-r--r-- ROOT/ws/a/.git/commondir -> 
 -rw-r--r-- ROOT/ws/a/.git/config -> 
+-rw-r--r-- ROOT/ws/a/.git/modules/m/HEAD -> 
+-rw-r--r-- ROOT/ws/a/.git/worktrees/w/HEAD -> 
+-rw-r--r-- ROOT/ws/a/.git/worktrees/w/commondir -> 
 -rw-r--r-- ROOT/ws/b/HEAD -> 
 -rw-r--r-- ROOT/ws/b/objects -> 
 -rw-r--r-- ROOT/ws/b/refs -> 
@@ -96,10 +110,17 @@ drwxr-xr-x ROOT/ws/a/.git ->
 drwxr-xr-x ROOT/ws/a/.git/branches -> 
 drwxr-xr-x ROOT/ws/a/.git/hooks -> 
 drwxr-xr-x ROOT/ws/a/.git/info -> 
+drwxr-xr-x ROOT/ws/a/.git/modules -> 
+drwxr-xr-x ROOT/ws/a/.git/modules/m -> 
+drwxr-xr-x ROOT/ws/a/.git/modules/m/objects -> 
+drwxr-xr-x ROOT/ws/a/.git/modules/m/refs -> 
 drwxr-xr-x ROOT/ws/a/.git/objects -> 
 drwxr-xr-x ROOT/ws/a/.git/objects/info -> 
 drwxr-xr-x ROOT/ws/a/.git/refs -> 
 drwxr-xr-x ROOT/ws/a/.git/worktrees -> 
+drwxr-xr-x ROOT/ws/a/.git/worktrees/w -> 
+drwxr-xr-x ROOT/ws/a/.git/worktrees/w/objects -> 
+drwxr-xr-x ROOT/ws/a/.git/worktrees/w/refs -> 
 drwxr-xr-x ROOT/ws/a/d -> 
 drwxr-xr-x ROOT/ws/b -> 
 drwxr-xr-x ROOT/ws/b/.claude -> 

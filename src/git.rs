@@ -8,7 +8,7 @@
 //! filters, ...) and .git/hooks. Host git is therefore never run on the
 //! workspace: its files are parsed here.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -229,18 +229,36 @@ fn is_repo(d: &Path) -> bool {
     has("objects") && has("refs") || has("commondir")
 }
 
-/// Searches workspace `ws`. The top-level .git is skipped, and so is what lies
-/// inside any .git.
+/// Searches workspace `ws`, also its .git, but not what lies inside of others.
 fn search(ws: &Path) -> Found {
     let mut found = Found::default();
+    search_dir(ws, Path::new(""), &mut found);
+    let git = Path::new(".git");
+    let g = ws.join(git);
+    if g.is_dir() && !is_symlink(&g) {
+        search_dir(ws, git, &mut found);
+    }
+    found
+}
+
+/// Repositories in .git that belong there: linked worktrees and submodules. Other
+/// checks look at them.
+fn is_own(d: &Path) -> bool {
+    let is_worktree = |p: &Path| p.parent() == Some(Path::new(""));
+    d.strip_prefix(".git/worktrees").is_ok_and(is_worktree) || d.starts_with(".git/modules")
+}
+
+/// Searches `top` in workspace `ws`, but not in any .git below.
+fn search_dir(ws: &Path, top: &Path, found: &mut Found) {
+    let dir = if top.as_os_str().is_empty() { ws.to_owned() } else { ws.join(top) };
     // find does not start with it.
-    if fs::read_dir(ws).is_err() {
-        found.unlisted.push(".".into());
+    if fs::read_dir(&dir).is_err() {
+        found.unlisted.push(if top.as_os_str().is_empty() { "." } else { ".git" }.into());
     }
     // find copes with trees too deep for path-based calls. What it prints begins with
     // a letter for the kind.
     let child = Command::new("find")
-        .arg(ws)
+        .arg(&dir)
         .args(["-mindepth", "1"])
         .args(["-type", "d", "-executable", "!", "-readable", "-printf", "u%P\\0", ","])
         .args(["-name", ".git", "-printf", "g%P\\0", "-prune", "-o"])
@@ -251,17 +269,17 @@ fn search(ws: &Path) -> Found {
         .spawn();
     let Ok(mut child) = child else {
         found.unlisted.push(".".into());
-        return found;
+        return;
     };
     for p in child.stdout.take().into_iter().flat_map(|o| BufReader::new(o).split(0)).flatten() {
         let Some((kind, p)) = p.split_first() else { continue };
-        let p = PathBuf::from(OsString::from_vec(p.to_vec()));
+        let p = top.join(OsStr::from_bytes(p));
         match kind {
             b'u' => found.unlisted.push(p),
             b'g' if p != Path::new(".git") => found.nested.push(p),
             b'h' => {
                 let d = p.parent().unwrap_or(Path::new(""));
-                if is_repo(&ws.join(d)) {
+                if d != Path::new(".git") && !is_own(d) && is_repo(&ws.join(d)) {
                     found.nested.push(d.into());
                 }
             }
@@ -269,7 +287,6 @@ fn search(ws: &Path) -> Found {
         }
     }
     let _ = child.wait();
-    found
 }
 
 /// Up to 5 paths and "..." if there are more. The agent chooses the names, hence the
@@ -566,9 +583,11 @@ impl Instance<'_> {
             }
         }
         // Submodule repositories keep their own config and hooks here.
-        // No symlinks are expected there, and find does not follow them.
-        let config = ["(", "-name", "config", "!", "-type", "d", "-o", "-type", "l", ")"];
-        if finds(&g.join("modules"), &config) {
+        // One without a config still has hooks. No symlinks are expected there, and find
+        // does not follow them.
+        let names = ["-name", "config", "-o", "-name", "HEAD"];
+        let repo = [&["(", "-type", "l", "-o", "!", "-type", "d", "("], &names[..], &[")", ")"]];
+        if finds(&g.join("modules"), &repo.concat()) {
             warn(format!(
                 "{shown}/modules has submodule repositories; their config and hooks are writable by the agent. Check them before using git on the host"
             ));

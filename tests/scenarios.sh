@@ -293,6 +293,12 @@ s_git_hidden() {
   # Older versions of git create an empty .git/branches.
   mkdir "$g/branches" "$g/remotes"; p check a; echo /x >"$g/branches/origin"; p check a
   del "$g/branches/origin"; echo 'URL: /x' >"$g/remotes/origin"; p check a; del "$g/remotes"
+  mkdir -p "$g/modules/m"; echo x >"$g/modules/m/HEAD"; p check a; del "$g/modules"
+  # In .git, but not where git has repositories itself.
+  mkdir -p "$g"/{x,modules/m,worktrees/w}/{objects,refs}
+  echo x | tee "$g/HEAD" "$g/modules/m/HEAD" "$g/worktrees/w/HEAD" >"$g/x/HEAD"
+  echo ../.. >"$g/worktrees/w/commondir"; p check a; del "$g/x"
+  chmod 0311 "$g/modules" "$g/worktrees"; p check a; chmod 0755 "$g/modules" "$g/worktrees"
 }
 
 # Paths in .git/config: those the agent can write to are reported.
