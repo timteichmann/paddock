@@ -10,6 +10,7 @@ on:
 permissions:
   contents: write
   actions: write
+  statuses: write
 
 concurrency:
   group: version-${{ github.head_ref }}
@@ -29,9 +30,14 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           before=$(git rev-parse HEAD)
           packaging/bump-version.sh "$BRANCH"
-          # A push with the workflow's token starts no CI, so start it here.
-          if [[ $(git rev-parse HEAD) != "$before" ]]; then
+          after=$(git rev-parse HEAD)
+          # A push with the workflow's token starts no workflows. So start CI
+          # here, and report this job on the new commit too: otherwise a rule
+          # that requires "bump" would wait for it forever.
+          if [[ $after != "$before" ]]; then
             gh workflow run ci.yml --ref "$BRANCH"
+            gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$after" \
+              -f state=success -f context=bump -f description='Version raised'
           fi
         env:
           BRANCH: ${{ github.head_ref }}

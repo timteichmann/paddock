@@ -48,3 +48,7 @@ branch that changes the version itself is left as it is.
 Two pull requests open at the same time get the same version. After the first is merged,
 update the second from `main` ("Update branch"), and it gets the next one. Pull requests
 from forks are not raised, as the workflow cannot push to them.
+
+The ruleset of `main` can require the CI jobs and `bump`, together with "Require branches
+to be up to date before merging". Then, forks aside, nothing is merged before its version is
+raised, and no two merges get the same version.
