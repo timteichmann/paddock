@@ -9,27 +9,24 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Cell, Clear, List, ListItem, Paragraph, Row, Table, Wrap};
 
-use super::app::{App, Dialog, Focus};
+use super::app::{App, Dialog, Focus, Pane};
 use super::mascot;
 use crate::config::Summary;
 use crate::proxy::Access;
 
 const HELP: &str = "\
-Tab          switch between the instances and the log
+Tab          switch between the instances and the pane below
 Up/Down j/k  select; also PgUp, PgDn, Home, End
 
 Enter        attach: run the tool in the instance
 Y            attach with --yolo: the tool does not ask
-b            shell (bash) in the instance
-s            start the instance; it keeps running
-x            stop the instance
-c            check the workspace before using git on the host
-r            recreate, e.g. after changes of packages or settings
-D            remove the instance, with its login
+b  shell     c  check the workspace before using git on the host
+s  start     x  stop
+r  recreate  D  remove the instance, with its login
 
-l            allowlist instead of the log, and back;
-             there a adds a domain, - removes the selected one
-
+l p t        allowlist, packages, settings of the tool; Esc for the log
+             a adds, - removes, Space turns a setting on or off
+In the log:
 a            allow the host of the selected denied request
              (of the last one if none is selected)
 d            show denied requests only
@@ -122,7 +119,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         );
     } else {
         instances(f, app, top);
-        if app.allowlist { allowlist(f, app, log) } else { proxy_log(f, app, log) }
+        if app.pane == Pane::Log { proxy_log(f, app, log) } else { pane(f, app, log) }
     }
     if messages > 0 {
         message_pane(f, app, bottom);
@@ -230,27 +227,39 @@ fn proxy_log(f: &mut Frame, app: &mut App, area: Rect) {
     app.list = state;
 }
 
-fn allowlist(f: &mut Frame, app: &mut App, area: Rect) {
+/// The allowlist, packages or settings of the selected instance.
+fn pane(f: &mut Frame, app: &mut App, area: Rect) {
     let Some(row) = app.row() else {
         return;
     };
-    let title = format!(" allowlist {} - a add, - remove, Esc back ", row.summary.name);
+    let line = |start: Span<'static>, rest: &str| Line::from(vec![start, rest.to_string().into()]);
+    let (what, keys, items): (_, _, Vec<Line>) = match app.pane {
+        Pane::Packages => {
+            let items = row.packages.iter().map(|p| p.clone().into()).collect();
+            ("packages", "a add, - remove", items)
+        }
+        Pane::Settings => {
+            let items = row.settings.iter().map(|s| {
+                let on = if s.on { "on   ".fg(Color::Green) } else { "off  ".dim() };
+                line(on, &format!("{:<22} {}", s.name, s.description))
+            });
+            ("settings", "Space turns on or off", items.collect())
+        }
+        _ => {
+            let items = row.allowlist.iter();
+            let items = items.map(|(source, d)| line(format!("{:<10}", source.name()).dim(), d));
+            ("allowlist", "a add, - remove", items.collect())
+        }
+    };
+    let title = format!(" {what} of {} - {keys}, Esc back ", row.summary.name);
     let b = block(title, app.focus == Focus::Lower);
-    if row.allowlist.is_empty() {
-        f.render_widget(Paragraph::new("no domains").dim().block(b), area);
+    if items.is_empty() {
+        f.render_widget(Paragraph::new(format!("no {what}")).dim().block(b), area);
         return;
     }
-    let items: Vec<ListItem> = row
-        .allowlist
-        .iter()
-        .map(|(source, d)| {
-            let source = Span::from(format!("{:<10}", source.name()));
-            ListItem::new(Line::from(vec![source.dim(), Span::from(d.clone())]))
-        })
-        .collect();
     let list =
         List::new(items).block(b).highlight_style(Style::new().add_modifier(Modifier::REVERSED));
-    f.render_stateful_widget(list, area, &mut app.allowlist_state);
+    f.render_stateful_widget(list, area, &mut app.pane_state);
 }
 
 /// The end of the messages, wrapped, scrolled up by `up` lines.
@@ -294,7 +303,7 @@ fn status(f: &mut Frame, app: &App, area: Rect) {
         Some(b) if app.quitting => Line::from(format!("quitting when '{b}' is done")).yellow(),
         Some(b) => Line::from(format!("running '{b}' ...")).yellow(),
         None => Line::from(
-            "Enter attach  b shell  s start  x stop  a allow host  l allowlist  ? all keys  q quit",
+            "Enter attach  s start  x stop  a allow  l allowlist  p packages  ? keys  q quit",
         )
         .dim(),
     };
@@ -322,12 +331,23 @@ fn dialog(f: &mut Frame, app: &App, d: &Dialog) {
                 "Remove '{name}'? This deletes its home volume with the login and the agent's history, and its configuration. The workspace is kept.\n\nType the name to confirm: {typed}_\n\nEnter  remove\nEsc    cancel"
             ),
         ),
-        Dialog::AddDomain { instance, typed, error } => (
-            " add a domain ".into(),
-            format!(
-                "Domain that '{instance}' may reach (.example.com with all subdomains):\n\n{typed}_\n{error}\nEnter  add\nEsc    cancel"
-            ),
-        ),
+        Dialog::Add { pane, instance, typed, error } => {
+            let (title, text) = match pane {
+                Pane::Packages => (
+                    " add packages ",
+                    format!(
+                        "Arch packages for '{instance}'. This builds its image, which can take minutes, and takes effect with the next recreate:"
+                    ),
+                ),
+                _ => (
+                    " add a domain ",
+                    format!(
+                        "Domain that '{instance}' may reach (.example.com with all subdomains):"
+                    ),
+                ),
+            };
+            (title.into(), format!("{text}\n\n{typed}_\n{error}\nEnter  add\nEsc    cancel"))
+        }
     };
     let width = 74.min(screen.width);
     let height = wrapped_lines(text.split('\n'), width.saturating_sub(2));
@@ -372,7 +392,7 @@ mod tests {
             "10:00:00  ALLOWED  CONNECT api.anthropic.com:443  TCP_TUNNEL 200",
             "10:00:00  DENIED   CONNECT example.com:443  TCP_DENIED 403",
             "$ paddock start api",
-            "? all keys",
+            "? keys  q quit",
         ] {
             assert!(s.contains(want), "{want}");
         }
@@ -387,9 +407,24 @@ mod tests {
     }
 
     #[test]
+    fn help_fits_and_panes() {
+        let mut a = app();
+        press(&mut a, "?");
+        assert!(screen(&mut a, 80, 24).contains("Actions ask first"));
+        press(&mut a, "np");
+        let s = screen(&mut a, 90, 20);
+        assert!(s.contains("packages of api") && s.contains("│tree "), "{s}");
+        press(&mut a, "t");
+        let s = screen(&mut a, 90, 20);
+        assert!(s.contains("on   two") && s.contains("off  one"), "{s}");
+        a.rows[0].settings.clear();
+        assert!(screen(&mut a, 90, 20).contains("no settings"));
+    }
+
+    #[test]
     fn allowlist_and_outdated() {
         let mut a = app();
-        assert!(!screen(&mut a, 90, 20).contains("packages"));
+        assert!(!screen(&mut a, 90, 20).contains("RECREATE"));
         a.rows[1].outdated = vec!["packages", "version"];
         press(&mut a, "l");
         let s = screen(&mut a, 90, 20);
@@ -457,7 +492,10 @@ mod tests {
     #[test]
     fn small_screens_and_all_dialogs() {
         for (w, h) in [(1, 1), (10, 5), (40, 10), (200, 60)] {
-            for keys in ["", "?", "m", "x", "a", "Y", "r", "D", "l", "la", "q", "\n"] {
+            for keys in [
+                "", "?", "m", "x", "a", "Y", "r", "D", "l", "la", "p", "pa", "p-", "t", "t ", "q",
+                "\n",
+            ] {
                 let mut a = app();
                 a.add_access(access("CONNECT example.com 443 TCP_DENIED 403"));
                 press(&mut a, keys);

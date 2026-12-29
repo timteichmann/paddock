@@ -14,7 +14,8 @@ use super::mascot::{Mascot, Pose};
 use crate::config::Summary;
 use crate::domains::covering;
 use crate::proxy::{Access, Source};
-use crate::validate::normalize_domain;
+use crate::ui::Res;
+use crate::validate::{check_package, normalize_domain};
 
 /// Requests kept of a proxy log.
 const MAX_LOG: usize = 2000;
@@ -26,17 +27,35 @@ pub struct Row {
     pub proxy: String,
     /// Domains the instance may reach, and where each entry comes from.
     pub allowlist: Vec<(Source, String)>,
+    pub packages: Vec<String>,
+    /// Settings its tool offers, and those that are on.
+    pub settings: Vec<Setting>,
     /// What `attach --yolo` adds to the tool's command; empty if it has none.
     pub yolo_args: String,
     /// What changed since the containers were created, for a recreate.
     pub outdated: Vec<&'static str>,
 }
 
+pub struct Setting {
+    pub name: String,
+    pub description: String,
+    pub on: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Focus {
     Instances,
-    /// The pane below: the log or the allowlist.
+    /// The pane below.
     Lower,
+}
+
+/// What the pane below shows of the selected instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pane {
+    Log,
+    Allowlist,
+    Packages,
+    Settings,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,7 +69,9 @@ pub enum Dialog {
         name: String,
         typed: String,
     },
-    AddDomain {
+    /// Domains or packages to add, separated by blanks or commas.
+    Add {
+        pane: Pane,
         instance: String,
         typed: String,
         error: String,
@@ -91,9 +112,9 @@ pub struct App {
     /// Leave once the background command ends.
     pub quitting: bool,
     pub denied_only: bool,
-    /// Show the allowlist instead of the log.
-    pub allowlist: bool,
-    pub allowlist_state: ListState,
+    pub pane: Pane,
+    /// Selection in the pane, unless that is the log.
+    pub pane_state: ListState,
     pub table: TableState,
     pub list: ListState,
     /// None if it is turned off.
@@ -120,8 +141,8 @@ impl App {
             busy: None,
             quitting: false,
             denied_only: false,
-            allowlist: false,
-            allowlist_state: ListState::default(),
+            pane: Pane::Log,
+            pane_state: ListState::default(),
             table: TableState::default(),
             list: ListState::default(),
             mascot: None,
@@ -147,7 +168,7 @@ impl App {
             self.select(old);
         }
         self.sync_table();
-        self.sync_allowlist(0);
+        self.sync_pane(0);
     }
 
     fn sync_table(&mut self) {
@@ -159,15 +180,28 @@ impl App {
         let row = self.rows.get(i.min(self.rows.len().saturating_sub(1)));
         self.selected = row.map(|r| r.summary.name.clone());
         self.sync_table();
-        self.allowlist_state = ListState::default();
-        self.sync_allowlist(0);
+        self.pane_state = ListState::default();
+        self.sync_pane(0);
     }
 
-    /// Moves the selection in the allowlist, and keeps it within the list.
-    fn sync_allowlist(&mut self, by: isize) {
-        let last = self.row().and_then(|r| r.allowlist.len().checked_sub(1));
-        let i = self.allowlist_state.selected().unwrap_or(0).saturating_add_signed(by);
-        self.allowlist_state.select(last.map(|last| i.min(last)));
+    /// Moves the selection in the pane, and keeps it within the list.
+    fn sync_pane(&mut self, by: isize) {
+        let len = self.row().map_or(0, |r| match self.pane {
+            Pane::Log => 0,
+            Pane::Allowlist => r.allowlist.len(),
+            Pane::Packages => r.packages.len(),
+            Pane::Settings => r.settings.len(),
+        });
+        let i = self.pane_state.selected().unwrap_or(0).saturating_add_signed(by);
+        self.pane_state.select(len.checked_sub(1).map(|last| i.min(last)));
+    }
+
+    /// Shows `pane`, or the log again if it is shown already.
+    fn show(&mut self, pane: Pane) {
+        self.pane = if self.pane == pane { Pane::Log } else { pane };
+        self.focus = if self.pane == Pane::Log { Focus::Instances } else { Focus::Lower };
+        self.pane_state = ListState::default();
+        self.sync_pane(0);
     }
 
     pub fn message(&mut self, m: impl Into<String>) {
@@ -264,23 +298,29 @@ impl App {
             KeyCode::PageUp => self.move_by(-10),
             KeyCode::PageDown => self.move_by(10),
             KeyCode::Home => self.move_by(isize::MIN),
-            KeyCode::End if self.focus == Focus::Lower && !self.allowlist => self.cursor = None,
+            KeyCode::End if self.focus == Focus::Lower && self.pane == Pane::Log => self.cursor = None,
             KeyCode::End => self.move_by(isize::MAX),
-            KeyCode::Char('d') if !self.allowlist => self.denied_only = !self.denied_only,
-            KeyCode::Char('l') => {
-                self.allowlist = !self.allowlist;
-                self.focus = if self.allowlist { Focus::Lower } else { Focus::Instances };
-            }
-            KeyCode::Esc if self.allowlist => {
-                (self.allowlist, self.focus) = (false, Focus::Instances);
-            }
-            KeyCode::Char('a') if self.allowlist => {
-                let (typed, error) = Default::default();
-                self.dialog =
-                    self.name().map(|instance| Dialog::AddDomain { instance, typed, error });
-            }
-            KeyCode::Char('a') => self.ask_allow(),
-            KeyCode::Char('-') | KeyCode::Delete if self.allowlist => self.remove_domain(),
+            KeyCode::Char('d') if self.pane == Pane::Log => self.denied_only = !self.denied_only,
+            KeyCode::Char('l') => self.show(Pane::Allowlist),
+            KeyCode::Char('p') => self.show(Pane::Packages),
+            KeyCode::Char('t') => self.show(Pane::Settings),
+            KeyCode::Esc => self.show(Pane::Log),
+            KeyCode::Char('a') => match self.pane {
+                Pane::Log => self.ask_allow(),
+                Pane::Allowlist | Pane::Packages => {
+                    let (typed, error) = Default::default();
+                    let pane = self.pane;
+                    let add = |instance| Dialog::Add { pane, instance, typed, error };
+                    self.dialog = self.name().map(add);
+                }
+                Pane::Settings => {}
+            },
+            KeyCode::Char('-') | KeyCode::Delete => match self.pane {
+                Pane::Allowlist => self.remove_domain(),
+                Pane::Packages => self.remove_package(),
+                Pane::Log | Pane::Settings => {}
+            },
+            KeyCode::Char(' ') if self.pane == Pane::Settings => self.toggle_setting(),
             KeyCode::Enter => self.ask_about("attach", "Run the tool in", "", &[]),
             KeyCode::Char('Y') => self.ask_yolo(),
             KeyCode::Char('b') => self.ask_about("shell", "Open a shell in", "", &[]),
@@ -358,7 +398,7 @@ impl App {
 
     fn move_by(&mut self, by: isize) {
         match self.focus {
-            Focus::Lower if self.allowlist => self.sync_allowlist(by),
+            Focus::Lower if self.pane != Pane::Log => self.sync_pane(by),
             Focus::Lower => self.move_cursor(by),
             Focus::Instances => {
                 self.select(self.table.selected().unwrap_or(0).saturating_add_signed(by));
@@ -390,21 +430,30 @@ impl App {
                     }
                 }
             },
-            (Dialog::AddDomain { instance, mut typed, .. }, KeyCode::Enter) => {
-                // Without surrounding blanks, as pasted.
-                typed = typed.trim().into();
-                match normalize_domain(&typed) {
-                    Ok(d) => return self.run(&["domains", &instance, "add", &d]),
-                    Err(e) => {
-                        let error = e.msg.unwrap_or_default();
-                        self.dialog = Some(Dialog::AddDomain { instance, typed, error });
+            (Dialog::Add { pane, instance, typed, .. }, KeyCode::Enter) => {
+                let words = typed.split([' ', ',']).filter(|w| !w.is_empty());
+                let checked: Res<Vec<String>> = words
+                    .map(|w| match pane {
+                        Pane::Packages => check_package(w).map(|()| w.into()),
+                        _ => normalize_domain(w),
+                    })
+                    .collect();
+                let error = match checked {
+                    Ok(l) if !l.is_empty() => {
+                        let what = if pane == Pane::Packages { "packages" } else { "domains" };
+                        let mut args = vec![what, &instance, "add"];
+                        args.extend(l.iter().map(String::as_str));
+                        return self.run(&args);
                     }
-                }
+                    Ok(_) => String::new(),
+                    Err(e) => e.msg.unwrap_or_default(),
+                };
+                self.dialog = Some(Dialog::Add { pane, instance, typed, error });
             }
-            (Dialog::AddDomain { instance, mut typed, .. }, key) => {
+            (Dialog::Add { pane, instance, mut typed, .. }, key) => {
                 if edit(&mut typed, key) {
                     let error = String::new();
-                    self.dialog = Some(Dialog::AddDomain { instance, typed, error });
+                    self.dialog = Some(Dialog::Add { pane, instance, typed, error });
                 }
             }
             // Any other key closes the dialog.
@@ -428,8 +477,7 @@ impl App {
 
     /// Removes the selected entry of the allowlist, if it is the instance's own.
     fn remove_domain(&mut self) {
-        let selected = self.allowlist_state.selected();
-        let Some((row, i)) = self.row().zip(selected) else {
+        let Some((row, i)) = self.row().zip(self.pane_state.selected()) else {
             return;
         };
         let Some((source, domain)) = row.allowlist.get(i).cloned() else {
@@ -447,6 +495,36 @@ impl App {
         self.message(format!(
             "{domain} is not from the instance's own list but from {file}, for other instances too; to change that, put your own {file} into the config dir"
         ));
+    }
+
+    fn remove_package(&mut self) {
+        let Some((row, i)) = self.row().zip(self.pane_state.selected()) else {
+            return;
+        };
+        let (Some(package), name) = (row.packages.get(i), &row.summary.name) else {
+            return;
+        };
+        let text = format!(
+            "Remove the package {package} from '{name}'? This builds its image without it, and takes effect with the next recreate."
+        );
+        let args = ["packages", name, "rm", package].map(String::from);
+        self.ask("remove a package", text, "remove it", Action::Run(args.into()));
+    }
+
+    fn toggle_setting(&mut self) {
+        let Some((row, i)) = self.row().zip(self.pane_state.selected()) else {
+            return;
+        };
+        let (Some(s), name) = (row.settings.get(i), &row.summary.name) else {
+            return;
+        };
+        let to = if s.on { "off" } else { "on" };
+        let text = format!(
+            "Turn {} {to} for '{name}'? It takes effect with the next recreate.\n\n{}: {}",
+            s.name, s.name, s.description
+        );
+        let args = ["settings", name, to, &s.name].map(String::from);
+        self.ask("change a setting", text, &format!("turn it {to}"), Action::Run(args.into()));
     }
 
     /// Asks whether to allow the host of the selected request; while
@@ -528,6 +606,10 @@ pub mod tests {
             },
             proxy: state.into(),
             allowlist: allowlist.iter().map(|s| (Source::Instance, s.to_string())).collect(),
+            packages: vec!["jq".into(), "tree".into()],
+            settings: ["one", "two"]
+                .map(|s| Setting { name: s.into(), description: "does it".into(), on: s == "two" })
+                .into(),
             yolo_args: "--dangerous".into(),
             outdated: Vec::new(),
         }
@@ -608,19 +690,41 @@ pub mod tests {
         assert_eq!(press(&mut a, "vv-y"), run(&["domains", "api", "rm", "i.org"]));
         a.busy = None;
         assert_eq!(press(&mut a, "ax/y\n"), None);
-        assert!(matches!(&a.dialog, Some(Dialog::AddDomain { error, .. }) if !error.is_empty()));
+        assert!(matches!(&a.dialog, Some(Dialog::Add { error, .. }) if !error.is_empty()));
         for _ in 0..5 {
             a.key(KeyCode::Backspace.into());
         }
         assert_eq!(press(&mut a, " .N.org\n"), run(&["domains", "api", "add", ".n.org"]));
         // The selection stays within a list that got shorter.
         a.set_rows(vec![row("api", "running", &["x.org"])]);
-        assert_eq!(a.allowlist_state.selected(), Some(0));
+        assert_eq!(a.pane_state.selected(), Some(0));
         a.set_rows(vec![row("api", "running", &[])]);
         a.busy = None;
         assert_eq!(press(&mut a, "-"), None);
         a.key(KeyCode::Esc.into());
-        assert!(!a.allowlist && a.dialog.is_none());
+        assert!(a.pane == Pane::Log && a.dialog.is_none());
+    }
+
+    #[test]
+    fn packages_and_settings() {
+        let mut a = app();
+        assert_eq!(press(&mut a, "pv-y"), run(&["packages", "api", "rm", "tree"]));
+        a.busy = None;
+        assert_eq!(press(&mut a, "a\n"), None);
+        assert_eq!(press(&mut a, "gtk4, -x\n"), None);
+        assert!(matches!(&a.dialog, Some(Dialog::Add { error, .. }) if error.contains("-x")));
+        a.key(KeyCode::Backspace.into());
+        a.key(KeyCode::Backspace.into());
+        assert_eq!(press(&mut a, "go\n"), run(&["packages", "api", "add", "gtk4", "go"]));
+        a.busy = None;
+        // Neither adds nor allows anything.
+        assert_eq!(press(&mut a, "ta-"), None);
+        assert_eq!((a.pane, a.dialog.clone()), (Pane::Settings, None));
+        assert_eq!(press(&mut a, " y"), run(&["settings", "api", "on", "one"]));
+        a.busy = None;
+        assert_eq!(press(&mut a, "v y"), run(&["settings", "api", "off", "two"]));
+        press(&mut a, "t");
+        assert_eq!((a.pane, a.focus), (Pane::Log, Focus::Instances));
     }
 
     #[test]

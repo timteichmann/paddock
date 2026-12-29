@@ -167,6 +167,9 @@ proxy log of the selected one. `Tab` switches between the two, `?` shows all key
   chooses which hosts show up here, so check the name.
 - `l` shows the allowlist instead of the log, and where each entry comes from. There
   `a` adds a domain and `-` removes the selected one, if it is the instance's own.
+- `p` shows the extra packages: `a` adds some and `-` removes one, which builds the
+  instance's image. `t` shows the settings of the tool, and the space bar turns the
+  selected one on or off. Both take effect with the next recreate (`r`).
 - `d` shows denied requests only, `m` all messages, `q` quits. Instances keep
   running.
 
@@ -188,8 +191,7 @@ denied, and sleeps when the instance is stopped. It needs a terminal of at least
 `~/.config/paddock/config` turns both off.
 
 The TUI runs the commands above, so it does what they do; their warnings appear
-under the log. To create instances or change packages and settings, use the
-commands. In scripts and pipes, `paddock` without a command prints the help.
+under the log. To create instances, use the commands. In scripts and pipes, `paddock` without a command prints the help.
 `cargo build --release --no-default-features` builds paddock without the TUI and
 most of its dependencies.
 

@@ -13,8 +13,8 @@ use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::Duration;
 
-use super::app::Row;
-use crate::config::Ctx;
+use super::app::{Row, Setting};
+use crate::config::{Ctx, Instance};
 use crate::podman;
 use crate::proxy::{Access, Source};
 use crate::ui::{Context, Res};
@@ -30,6 +30,20 @@ pub enum Event {
     Output(String),
     /// The running command ended; true if it succeeded.
     Done(bool),
+}
+
+/// Settings the tool of `inst` offers, and those that are on.
+fn settings(ctx: &Ctx, inst: &Instance) -> Vec<Setting> {
+    let tool = inst.tool_name().unwrap_or_default();
+    let on = inst.settings().unwrap_or_default();
+    let all: BTreeSet<String> = ctx.list_settings(&tool).into_iter().chain(on.clone()).collect();
+    all.into_iter()
+        .map(|name| Setting {
+            description: ctx.setting_description(&tool, &name),
+            on: on.contains(&name),
+            name,
+        })
+        .collect()
 }
 
 fn rows(ctx: &Ctx) -> Vec<Row> {
@@ -56,6 +70,8 @@ fn rows(ctx: &Ctx) -> Vec<Row> {
                     l.into_iter().map(move |d| (s, d))
                 })
                 .collect(),
+            packages: inst.packages().unwrap_or_default(),
+            settings: settings(ctx, &inst),
             yolo_args: inst.load_tool().map(|t| t.yolo_args).unwrap_or_default(),
             outdated: states.get(&inst.agent()).map(|c| inst.outdated(c)).unwrap_or_default(),
         });
