@@ -55,6 +55,8 @@ lower one follows the proxy log of the selected instance.
   With `bell=yes` in the config, the terminal also rings at each new one.
 - `CPU` (100% is one core) and `MEMORY` are shown on terminals wide enough. The CPU
   limit in the details is that of the config, which applies from the next recreate on.
+- `CHECK` is the result of the last check (`c`) since the TUI was opened, and its age. It
+  is dim while the instance runs, as the agent can change the workspace at any time.
 - `SIZE` is the image, what the containers wrote and the home volume, counted once a
   minute. Instances of the same tool version share their image.
 - `RECREATE` names what changed since the containers were created: packages, settings

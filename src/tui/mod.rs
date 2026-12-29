@@ -160,7 +160,7 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>, mouse: bool) -> Res<
                 Event::LogEnded(name, id) => {
                     logs.current(&name, id).into_iter().for_each(|l| l.ended = true);
                 }
-                Event::Output(l) => app.message(l),
+                Event::Output(l) => app.output(l),
                 Event::Done(ok) => {
                     if app.finished(ok) {
                         return Ok(());

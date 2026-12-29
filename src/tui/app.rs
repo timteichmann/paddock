@@ -137,6 +137,15 @@ pub struct Usage {
     pub memory: String,
 }
 
+/// Result of `paddock check`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Checked {
+    /// Warnings; None if it failed.
+    pub warnings: Option<usize>,
+    /// Seconds since the epoch.
+    at: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Focus {
     Instances,
@@ -256,6 +265,12 @@ pub struct App {
     pub row_filter: String,
     /// Bytes each instance takes on disk, as far as known.
     pub sizes: HashMap<String, u64>,
+    /// Last check of each workspace, if there was one since the start.
+    pub checked: HashMap<String, Checked>,
+    /// Warnings of the command that runs.
+    warnings: usize,
+    /// Seconds since the epoch.
+    now: u64,
     /// Of the running instances.
     pub usage: HashMap<String, Usage>,
     /// CPUs an instance may use, from the config; empty for all.
@@ -311,6 +326,9 @@ impl App {
             order: Order::Name,
             row_filter: String::new(),
             sizes: HashMap::new(),
+            checked: HashMap::new(),
+            warnings: 0,
+            now: 0,
             usage: HashMap::new(),
             cpu_limit: String::new(),
             loaded: false,
@@ -350,7 +368,9 @@ impl App {
         self.rows = rows;
         self.loaded = true;
         self.sort();
-        self.logs.retain(|n, _| self.rows.iter().any(|r| r.summary.name == *n));
+        let exists = |n: &String| self.rows.iter().any(|r| r.summary.name == *n);
+        self.logs.retain(|n, _| exists(n));
+        self.checked.retain(|n, _| exists(n));
         if let Some(n) =
             self.select_next.take_if(|n| self.rows.iter().any(|r| r.summary.name == *n))
         {
@@ -396,11 +416,20 @@ impl App {
             l => format!("needed for the changed {}", l.join(", ")),
         };
         let on = r.settings.iter().filter(|s| s.on).map(|s| s.name.as_str()).collect();
+        let check = match self.check_result(&s.name) {
+            None => "not since paddock was opened; c checks the workspace".into(),
+            // It can write to the workspace all the time.
+            Some((c, _)) if s.state == "running" => {
+                format!("{c}; check again before using git on the host, as the agent runs")
+            }
+            Some((c, _)) => c,
+        };
         let own = r.allowlist.iter().filter(|(s, _)| *s == Source::Instance).count();
         vec![
             ("State", format!("{}, {sessions}", s.state)),
             ("Tool", s.tool.clone()),
             ("Workspace", s.workspace.clone()),
+            ("Check", check),
             ("CPU", cpu.unwrap_or("-".into())),
             ("Memory", usage.map_or("-".into(), |u| u.memory.clone())),
             ("Disk", super::view::size(self.sizes.get(&s.name))),
@@ -491,6 +520,7 @@ impl App {
     /// Moves the mascot to its pose at `now`, the time since the epoch. True
     /// if that changed.
     pub fn animate(&mut self, now: Duration) -> bool {
+        self.now = now.as_secs();
         // Without instances it is awake, to welcome the user.
         let stopped =
             self.row().is_some_and(|r| !matches!(r.summary.state.as_str(), "running" | "partial"));
@@ -975,6 +1005,29 @@ impl App {
         self.ask(CREATE, text, "create it", Action::Run(args));
     }
 
+    /// A line the background command printed.
+    pub fn output(&mut self, line: String) {
+        self.warnings += usize::from(line.starts_with("paddock: warning: "));
+        self.message(line);
+    }
+
+    /// The last check of an instance in a few letters, and if all was well.
+    pub fn check_result(&self, name: &str) -> Option<(String, bool)> {
+        let c = self.checked.get(name)?;
+        let what = match c.warnings {
+            Some(0) => "ok".into(),
+            Some(n) => format!("{n} warn"),
+            None => "failed".into(),
+        };
+        let age = match self.now.saturating_sub(c.at) / 60 {
+            0 => "now".into(),
+            m @ ..60 => format!("{m}m"),
+            m @ ..1440 => format!("{}h", m / 60),
+            m => format!("{}d", m / 1440),
+        };
+        Some((format!("{what} {age}"), c.warnings == Some(0)))
+    }
+
     /// The background command ended. True if paddock should quit now.
     pub fn finished(&mut self, ok: bool) -> bool {
         let command = self.busy.take().unwrap_or_default();
@@ -982,7 +1035,12 @@ impl App {
             self.select_next = self.form.take().map(|f| f.fields[1].trim().into());
         }
         // `check` fails when it warns, which says enough.
-        if !ok && !command.starts_with("paddock check ") {
+        let check = command.strip_prefix("paddock check ");
+        if let Some(name) = check {
+            let warnings = (ok || self.warnings > 0).then_some(self.warnings);
+            self.checked.insert(name.into(), Checked { warnings, at: self.now });
+        }
+        if !ok && check.is_none() {
             self.message(format!("error: '{command}' failed"));
         }
         self.quitting
@@ -998,6 +1056,7 @@ impl App {
         let command = format!("paddock {}", args.join(" "));
         self.message(format!("$ {command}"));
         self.busy = Some(command);
+        self.warnings = 0;
         Some(Action::Run(args.iter().map(|a| a.to_string()).collect()))
     }
 
@@ -1542,6 +1601,32 @@ pub mod tests {
         a.select_next = Some("db".into());
         a.set_rows(rows());
         assert_eq!((names(&a).as_str(), a.name().unwrap().as_str()), ("api db web", "db"));
+    }
+
+    #[test]
+    fn check_results() {
+        let mut a = app();
+        let result = |a: &App| a.check_result("api");
+        assert_eq!(result(&a), None);
+        press(&mut a, "cy");
+        a.output("paddock: no problems found in /w".into());
+        a.finished(true);
+        assert_eq!(result(&a), Some(("ok now".into(), true)));
+        a.animate(Duration::from_secs(7300));
+        assert_eq!(result(&a), Some(("ok 2h".into(), true)));
+        press(&mut a, "cy");
+        for m in ["paddock: warning: a", "  more on it", "paddock: warning: b"] {
+            a.output(m.into());
+        }
+        a.finished(false);
+        assert_eq!(result(&a), Some(("2 warn now".into(), false)));
+        press(&mut a, "cy");
+        a.output("paddock: error: no".into());
+        a.finished(false);
+        assert_eq!(result(&a), Some(("failed now".into(), false)));
+        assert!(a.messages.iter().all(|m| !m.contains("' failed")));
+        a.set_rows(vec![row("web", "created", &[])]);
+        assert!(a.checked.is_empty());
     }
 
     #[test]

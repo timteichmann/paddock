@@ -180,6 +180,7 @@ fn instances(f: &mut Frame, app: &mut App, area: Rect) {
     }
     let outdated = app.rows.iter().map(|r| r.outdated.join(",").len()).max().unwrap_or(0) as u16;
     let usage = area.width >= 100;
+    let checked = !app.checked.is_empty();
     let denied = app.rows.iter().any(|r| app.unseen(&r.summary.name) > 0);
     let visible = app.visible();
     let len = visible.len();
@@ -207,6 +208,16 @@ fn instances(f: &mut Frame, app: &mut App, area: Rect) {
             let n = n.map_or(String::new(), |n| n.to_string());
             cells.push(Cell::new(Line::from(n).right_aligned()).fg(Color::Red));
         }
+        if checked {
+            let (text, ok) = app.check_result(&s.name).unwrap_or_default();
+            let cell = Cell::new(text);
+            // An agent that runs may have changed the workspace since.
+            cells.push(match (ok, s.state.as_str()) {
+                (false, _) => cell.fg(Color::Yellow),
+                (true, "running") => cell.dim(),
+                (true, _) => cell.fg(Color::Green),
+            });
+        }
         if outdated > 0 {
             cells.push(Cell::new(r.outdated.join(",")).fg(Color::Yellow));
         }
@@ -233,6 +244,10 @@ fn instances(f: &mut Frame, app: &mut App, area: Rect) {
     if denied {
         widths.push(Constraint::Length(6));
         header.push("DENIED");
+    }
+    if checked {
+        widths.push(Constraint::Length(11));
+        header.push("CHECK");
     }
     if outdated > 0 {
         widths.push(Constraint::Length(outdated.max(8)));
@@ -725,6 +740,17 @@ mod tests {
         assert!(s.contains("State      running, 2 open sessions"));
         assert!(s.contains("CPU        145% of a core, limited to 8 cores"));
         assert!(!screen(&mut a, 90, 20).contains("MEMORY"));
+    }
+
+    #[test]
+    fn check_column() {
+        let mut a = app();
+        assert!(!screen(&mut a, 90, 20).contains("CHECK"));
+        press(&mut a, "cy");
+        a.output("paddock: warning: x".into());
+        a.finished(false);
+        let s = screen(&mut a, 90, 20);
+        assert!(s.contains("CHECK") && s.contains("1 warn now   /home"), "{s}");
     }
 
     #[test]
