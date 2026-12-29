@@ -3,6 +3,7 @@
 
 //! Running the podman command line tool.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitStatus, Stdio};
@@ -78,6 +79,16 @@ pub fn exists(kind: &str, name: &str) -> bool {
 pub fn container_state(name: &str) -> String {
     capture(&["container", "inspect", "--format", "{{.State.Status}}", name])
         .map_or("missing".into(), |s| s.trim().into())
+}
+
+/// State of every container of an instance, by name.
+pub fn instance_containers() -> HashMap<String, String> {
+    let filter = format!("label={LABEL}");
+    lines(&["ps", "-a", "--filter", &filter, "--format", "{{.Names}}|{{.State}}"])
+        .iter()
+        .filter_map(|l| l.split_once('|'))
+        .map(|(n, s)| (n.into(), s.to_ascii_lowercase()))
+        .collect()
 }
 
 pub fn is_running(name: &str) -> bool {

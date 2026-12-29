@@ -3,8 +3,9 @@
 
 //! The per-instance Squid proxy: its configuration, reload and log.
 
+use std::fmt;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::net::Ipv4Addr;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
@@ -250,9 +251,10 @@ impl Instance<'_> {
         drop(cmd);
         let mut last = std::collections::VecDeque::new();
         for line in BufReader::new(reader).split(b'\n') {
-            let Some(text) = format_access(&line?) else {
+            let Some(access) = Access::parse(&line?) else {
                 continue;
             };
+            let text = format!("{access}\n").into_bytes();
             match tail {
                 None => out_bytes(&text),
                 Some(n) => {
@@ -269,23 +271,40 @@ impl Instance<'_> {
     }
 }
 
-/// `TIME ALLOWED/DENIED METHOD host:port (squid-code status)` for a line of
-/// the access log, None for other lines.
-fn format_access(line: &[u8]) -> Option<Vec<u8>> {
-    let mut f = line.split(|b| b" \t".contains(b)).filter(|w| !w.is_empty());
-    if f.next()? != b"paddock-access" {
-        return None;
+/// A request in the proxy's access log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Access {
+    pub time: String,
+    pub denied: bool,
+    pub method: String,
+    pub host: String,
+    pub port: String,
+    pub code: String,
+    pub status: String,
+}
+
+impl Access {
+    /// Parses a line of the proxy's log, None if it is no access log line.
+    pub fn parse(line: &[u8]) -> Option<Self> {
+        let line = String::from_utf8_lossy(line);
+        let mut f = line.split([' ', '\t']).filter(|w| !w.is_empty());
+        if f.next()? != "paddock-access" {
+            return None;
+        }
+        let mut next = || f.next().unwrap_or_default().to_string();
+        let (time, _client, method, host, port, code, status) =
+            (next(), next(), next(), next(), next(), next(), next());
+        Some(Access { time, denied: code.contains("DENIED"), method, host, port, code, status })
     }
-    let mut next = || f.next().unwrap_or_default();
-    let (time, _client, method, host, port, code, status) =
-        (next(), next(), next(), next(), next(), next(), next());
-    let verdict = if code.windows(6).any(|w| w == b"DENIED") { "DENIED " } else { "ALLOWED" };
-    let mut r = time.to_vec();
-    write!(r, " {verdict} {:<7} ", String::from_utf8_lossy(method)).ok()?;
-    for part in [host, b":", port, b" (", code, b" ", status, b")\n"] {
-        r.extend_from_slice(part);
+}
+
+/// `TIME ALLOWED/DENIED METHOD host:port (squid-code status)`
+impl fmt::Display for Access {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let Access { time, method, host, port, code, status, .. } = self;
+        let verdict = if self.denied { "DENIED" } else { "ALLOWED" };
+        write!(f, "{time} {verdict:<7} {method:<7} {host}:{port} ({code} {status})")
     }
-    Some(r)
 }
 
 #[cfg(test)]
@@ -305,9 +324,9 @@ mod tests {
     fn access_lines() {
         let l =
             b"paddock-access 2026-01-01T00:00:00+0000 10.0.0.2 GET example.com 80 TCP_DENIED 403";
-        let want = "2026-01-01T00:00:00+0000 DENIED  GET     example.com:80 (TCP_DENIED 403)\n";
-        assert_eq!(format_access(l).unwrap(), want.as_bytes());
-        assert!(format_access(b"2026/01/01 kid1| Starting").is_none());
-        assert!(format_access(b"").is_none());
+        let want = "2026-01-01T00:00:00+0000 DENIED  GET     example.com:80 (TCP_DENIED 403)";
+        assert_eq!(Access::parse(l).unwrap().to_string(), want);
+        assert!(Access::parse(b"2026/01/01 kid1| Starting").is_none());
+        assert!(Access::parse(b"").is_none());
     }
 }

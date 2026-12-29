@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+# Copyright (C) 2026 Tim Teichmann
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""End-to-end test of `paddock tui` on a pseudo-terminal, against
+tests/podman-stub: no Podman, network or images needed. Works in a temporary
+directory with its own $HOME.
+
+  tests/tui.py
+"""
+import fcntl, os, pty, re, select, signal, struct, subprocess, sys, tempfile, termios, time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+PADDOCK = os.path.realpath(os.environ.get("PADDOCK", HERE / "../target/release/paddock"))
+failed = 0
+
+
+def check(what, ok, detail=""):
+    global failed
+    print(f"  {'PASS' if ok else 'FAIL'} {what}")
+    if not ok:
+        failed += 1
+        print(f"       {str(detail)[-300:]}")
+
+
+class Tui:
+    def __init__(self, env):
+        self.out = b""
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            # Ignored in background jobs of a shell, which sessions would inherit.
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
+            os.execve(PADDOCK, [PADDOCK, "tui"], env)
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+
+    def until(self, cond, timeout=5):
+        """Reads output until cond() holds."""
+        end = time.monotonic() + timeout
+        while not cond():
+            if time.monotonic() > end:
+                return False
+            if select.select([self.fd], [], [], 0.02)[0]:
+                try:
+                    self.out += os.read(self.fd, 65536)
+                except OSError:  # it closed the terminal and ends soon
+                    time.sleep(0.02)
+        return True
+
+    def shows(self, text):
+        """True once text is drawn after the last keys that were sent. Blanks do
+        not count: the TUI moves the cursor over those that are there already."""
+        want = text.replace(" ", "")
+        plain = lambda: re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\s", "", self.out.decode(errors="replace"))
+        return self.until(lambda: want in plain())
+
+    def keys(self, k):
+        self.out = b""
+        os.write(self.fd, k.encode())
+
+    def ends(self):
+        """Exit status once it has ended."""
+        status = []
+
+        def ended():
+            pid, s = os.waitpid(self.pid, os.WNOHANG)
+            if pid:
+                status.append(os.waitstatus_to_exitcode(s))
+            return bool(pid)
+
+        self.until(ended)
+        self.until(lambda: False, 0.1)
+        return status[0] if status else None
+
+
+def main(tmp):
+    r = Path(tmp).resolve()
+    stub, cfg = r / "stub", r / "home/.config/paddock"
+    for d in ("bin", "home", "stub/img", "home/.config/paddock/tools/sh"):
+        (r / d).mkdir(parents=True)
+    (stub / ".paddock-stub").touch()
+    # As the stub, but a followed log does not end, and sessions run session-tool.
+    podman = r / "bin/podman"
+    podman.write_text(
+        f"""#!/bin/bash
+if [[ "$1 $2" == "exec -it" ]]; then echo "session" >>"$STUB/calls"; exec "{r}/bin/session-tool"; fi
+"{HERE}/podman-stub" "$@" || exit
+[[ "$1 $2" != "logs --follow" ]] || exec sleep 60
+"""
+    )
+    podman.chmod(0o755)
+    env = {
+        "HOME": str(r / "home"), "STUB": str(stub), "TERM": "xterm-256color", "LC_ALL": "C.UTF-8",
+        "PATH": f"{r}/bin:{os.environ['PATH']}", "PADDOCK_DATA_DIR": str(HERE.parent / "share"),
+    }
+    # Shows what it reads, without line editing, and exits at the end of input.
+    tool = r / "bin/session-tool"
+    tool.write_text(
+        """#!/bin/bash
+trap 'echo interrupted; hit=1' INT
+while :; do
+  hit=
+  if IFS= read -r l; then echo "<$l>"; elif [[ -z $hit ]]; then exit 4; fi
+  [[ $l != quit ]] || exit 3
+done
+"""
+    )
+    tool.chmod(0o755)
+    (cfg / "tools/sh/tool.conf").write_text("command=bash\n")
+    (cfg / "images").write_text("sh=1.0.0\n")
+    for i in ("sh:1.0.0", "proxy:latest"):
+        (stub / f"img/localhost%paddock-{i}").write_text("built=1\n")
+    line = "paddock-access 2026-01-01T00:00:01+0000 10.89.1.2 CONNECT {} 443 {} 1\n"
+    (stub / "access").write_text(line.format("fine.org", "TCP_TUNNEL") + line.format("blocked.org", "TCP_DENIED"))
+    subprocess.run([PADDOCK, "create", "sh", "a", str(r / "ws")], env=env, check=True, capture_output=True)
+    calls = lambda: (stub / "calls").read_text()
+    domains = lambda: (cfg / "instances/a/domains.txt").read_text()
+
+    p = subprocess.run([PADDOCK, "tui"], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    check("refuses to run without a terminal", p.returncode == 1 and "needs a terminal" in p.stderr, p)
+
+    t = Tui(env)
+    check("shows the instance", t.shows("created"), t.out)
+    check("shows the log", t.shows("blocked.org"), t.out)
+    t.keys("s")
+    check("s starts it", t.shows("is running") and "start pd-a-agent" in calls(), t.out)
+    check("... and the state changes", t.shows("running"), t.out)
+    t.shows("blocked.org")
+    t.keys("a")
+    check("a asks", t.shows("allow a domain"), t.out)
+    t.keys("n")
+    t.keys("a")
+    t.shows("allow a domain")
+    check("nothing is allowed without y", "blocked.org" not in domains(), domains())
+    t.keys("y")
+    check("y allows the domain", t.until(lambda: "\nblocked.org\n" in domains()), domains())
+    check("... and reloads the proxy", t.shows("proxy reloaded"), t.out)
+    time.sleep(0.3)
+    t.keys("\r")
+    check("Enter attaches", t.until(lambda: "\nsession\n" in calls()), t.out)
+    t.keys("one two\n")
+    check("the session gets the terminal", t.shows("<one two>"), t.out)
+    t.keys("\x03")
+    time.sleep(0.2)
+    t.keys("x\n")  # bash runs the trap after the next line
+    check("Ctrl-C reaches the session", t.shows("interrupted"), t.out)
+    for i in range(20):
+        t.keys(f"line {i}\n")
+        if not t.shows(f"<line {i}>"):
+            break
+    check("... which still gets all input", t.shows("<line 19>"), t.out)
+    t.keys("quit\n")
+    check("... and the TUI is still there afterwards", t.shows("Press Enter"), t.out)
+    t.keys("\n")
+    check("Enter returns", t.shows("paddock instances"), t.out)
+    t.keys("x")
+    t.shows("ends its sessions")
+    check("x asks", "stop -t 5 pd-a-agent" not in calls(), calls())
+    t.keys("y")
+    check("y stops it", t.shows("stopped") and "stop -t 5 pd-a-agent" in calls(), t.out)
+    time.sleep(0.3)
+    t.keys("q")
+    check("q quits", t.ends() == 0, t.out)
+    check("... and restores the terminal", b"\x1b[?1049l" in t.out, t.out)
+
+    t = Tui(env)
+    t.shows("blocked.org")
+    t.out = b""
+    os.kill(t.pid, signal.SIGTERM)
+    check("SIGTERM ends it", t.ends() == 143, t.out)
+    check("... and restores the terminal", b"\x1b[?1049l" in t.out, t.out)
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    main(tmp)
+print(f"\n{failed} failed")
+sys.exit(failed > 0)

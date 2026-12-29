@@ -29,6 +29,17 @@ pub struct Ctx {
     cfg: Map,
 }
 
+/// What `paddock list` shows of an instance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Summary {
+    pub name: String,
+    pub state: String,
+    pub tool: String,
+    pub domains: usize,
+    pub packages: usize,
+    pub workspace: String,
+}
+
 /// A tool definition, tools/<tool>/tool.conf.
 pub struct Tool {
     pub name: String,
@@ -460,6 +471,24 @@ impl Instance<'_> {
     /// Tool settings that are on, sorted and unique.
     pub fn settings(&self) -> Res<Vec<String>> {
         read_list(&self.file(Item::Setting), Item::Setting).map(sorted)
+    }
+
+    /// Summary for the given states of the agent and the proxy container.
+    pub fn summary(&self, agent: &str, proxy: &str) -> Summary {
+        let partial = agent != proxy && (agent == "running" || proxy == "running");
+        // Entries before the first invalid one.
+        let entries = |item| {
+            let text = fs::read(self.file(item)).unwrap_or_default();
+            parse_list(&text, "", item).0
+        };
+        Summary {
+            name: self.name.clone(),
+            state: if partial { "partial" } else { agent }.into(),
+            tool: self.tool_name().unwrap_or("?".into()),
+            domains: entries(Item::Domain).len(),
+            packages: sorted(entries(Item::Package)).len(),
+            workspace: self.recorded_workspace().map_or("?".into(), |w| w.display().to_string()),
+        }
     }
 
     /// First line of the list file for `item`.

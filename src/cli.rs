@@ -79,6 +79,13 @@ fn run(mut args: Vec<OsString>) -> Res<i32> {
         die!("'podman' is required but not installed");
     }
     ctx.init()?;
+    if cmd == "tui" {
+        no_args(&words, "usage: paddock tui")?;
+        #[cfg(feature = "tui")]
+        return crate::tui::run(ctx).map(|()| 0);
+        #[cfg(not(feature = "tui"))]
+        die!("this paddock was built without the TUI (cargo feature 'tui')");
+    }
     let ctx = &ctx;
     match cmd.as_str() {
         "create" => cmd_create(ctx, args)?,
@@ -358,21 +365,16 @@ fn cmd_list(ctx: &Ctx, args: &[&str]) -> Res<()> {
     out!("{:<32} {:<10} {:<10} {:<7} {:<5} WORKSPACE", "NAME", "STATE", "TOOL", "DOMAINS", "PKGS");
     for name in ctx.configured_instances() {
         let inst = ctx.instance(&name)?;
-        let (a, p) =
-            (podman::container_state(&inst.agent()), podman::container_state(&inst.proxy()));
-        let state = if a != p && (a == "running" || p == "running") { "partial" } else { &a };
-        let ws = inst.recorded_workspace().map_or("?".into(), |w| w.display().to_string());
-        let tool = inst.tool_name().unwrap_or("?".into());
-        // Entries before the first invalid one.
-        let entries = |item| {
-            let text = fs::read(inst.file(item)).unwrap_or_default();
-            parse_list(&text, "", item).0
-        };
-        let domains = entries(Item::Domain).len();
-        let mut packages = entries(Item::Package);
-        packages.sort();
-        packages.dedup();
-        out!("{name:<32} {state:<10} {tool:<10} {domains:<7} {:<5} {ws}", packages.len());
+        let state = podman::container_state;
+        let s = inst.summary(&state(&inst.agent()), &state(&inst.proxy()));
+        out!(
+            "{name:<32} {:<10} {:<10} {:<7} {:<5} {}",
+            s.state,
+            s.tool,
+            s.domains,
+            s.packages,
+            s.workspace
+        );
     }
     Ok(())
 }
@@ -708,6 +710,7 @@ Usage: paddock <command> [args]
   rm <name> [--force]                                 remove instance (workspace kept)
   recreate <name> | --all                             recreate containers (e.g. after build)
   list                                                list instances
+  tui                                                 instances and proxy log on one screen
   domains <name> list|add|rm|edit [domain...]         manage the instance allowlist
   packages <name> list|add|rm|edit [package...]       manage the instance's extra packages
   settings <name> list|on|off [setting...]            turn tool settings on or off (e.g. remote-control)

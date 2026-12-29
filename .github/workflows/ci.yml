@@ -22,10 +22,12 @@ jobs:
       - run: shellcheck install.sh completions/paddock.bash tests/*.sh tests/podman-stub
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
       - run: cargo test --locked
       - run: cargo build --release --locked
       - run: tests/unit.sh
       - run: tests/compare.sh
+      - run: tests/tui.py
 
   install:
     runs-on: ubuntu-24.04

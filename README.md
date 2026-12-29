@@ -145,12 +145,31 @@ own home volume `pd-web-home` and survives `stop`/`start` and `recreate`
 | `domains <name> list\|add\|rm\|edit` | live reload via `squid -k reconfigure`, no restarts |
 | `packages <name> list\|add\|rm\|edit` | extra pacman packages for this instance, see [Per-instance packages](#per-instance-packages). Takes effect on `recreate` |
 | `settings <name> list\|on\|off` | tool settings for this instance, e.g. `remote-control`, see [Per-instance settings](#per-instance-settings). Takes effect on `recreate` |
+| `tui` | instances and the live proxy log on one screen, see [TUI](#tui) |
 | `logs <name> [-f] [-n N] [--raw]` | `TIME ALLOWED/DENIED METHOD host:port (squid-code status)` |
 | `build <tool> [--version X] [--refresh]` | builds proxy, base and tool image. Without `--version`, the latest version of the tool's npm package is resolved and pinned. `--refresh` rebuilds without the layer cache, to pick up current Arch packages |
 | `prune` | removes tool images of versions other than the current one and untagged images left by rebuilds. Images a container still uses are kept: run `recreate --all` first to switch the instances |
 | `tools` | available tools, their built version and where their definition comes from |
 | `purge [--force] [--keep-images]` | removes everything paddock created for your user: all instances (containers, networks, home volumes incl. logins, also ones whose config is gone), the `localhost/paddock-*` images and the config dir (`--keep-images` keeps the proxy, base and tool images; instance images go with their instance). Lists it all and asks first. Never touches workspaces. Run it before uninstalling |
 | `doctor` | checks the host (Podman version, rootless, netavark, subuid/subgid, cgroup delegation, SELinux relabel) and prints distro-specific fixes. Exits non-zero if something required is missing |
+
+### TUI
+
+`paddock tui` lists the instances and follows the proxy log of the selected one.
+`Tab` switches between the two, `?` shows all keys:
+
+- `Enter` attaches: the session gets the whole terminal, and the TUI is back when
+  it ends. `s` starts the instance (it keeps running), `x` stops it after asking.
+- `a` allows the host of the selected denied request, or of the last denied one if
+  none is selected. It asks first and shows the exact domain: `y` allows that, `w`
+  also its subdomains. The agent chooses which hosts show up here, so check the name.
+- `d` shows denied requests only, `m` all messages, `q` quits. Instances keep
+  running.
+
+The TUI runs the commands above, so it does what they do; their warnings appear
+under the log. To create instances or change packages and settings, use the
+commands. `cargo build --release --no-default-features` builds paddock without
+the TUI and most of its dependencies.
 
 ### Stopping
 
@@ -502,6 +521,7 @@ cargo fmt --check && cargo clippy --all-targets && cargo test
 shellcheck install.sh completions/paddock.bash tests/*.sh tests/podman-stub
 cargo build --release        # the scripts below test target/release/paddock
 tests/compare.sh             # same behaviour as the Bash version, in seconds
+tests/tui.py                 # the TUI on a pseudo-terminal, against the same stub
 tests/unit.sh                # paddock's own logic against a stub podman, in seconds
 tests/distro.sh              # install tests in fresh ubuntu and arch containers
 tests/distro.sh arch-pkg     # build, namcap, install and remove the Arch package

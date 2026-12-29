@@ -11,6 +11,7 @@
 # a temporary directory with its own $HOME.
 #
 # Differences that are meant, and not compared:
+# - The tui command is new; its line in the help is left out.
 # - doctor no longer checks for bash and flock.
 # - protect_paths=* is an error; Bash expanded it in the current directory.
 # - After some errors, Bash also printed errors of its own ("line 552: $1:
@@ -323,7 +324,7 @@ run_one() { # scenario, "old" or "new", paddock
     echo "=== files"
     find "$TMPDIR" "$C" "$R/ws" -mindepth 1 -printf '%M %p -> %l\n' 2>/dev/null | sort
     find "$C" -type f -size +0 2>/dev/null | sort | while read -r f; do echo "--- $f"; cat "$f"; done
-  } 2>&1 | sed -E "\#^$OLD: line #d; /^paddock: error: invalid tool name ''\$/d; s#$R/tmp/(paddock|tmp)\.[A-Za-z0-9]+(/list)?#TMP#g; s#$R#ROOT#g; s/(PADDOCK_SESSION=|_ )[0-9a-f]{16}/\1ID/g" >"$T/$1.$2.out"
+  } 2>&1 | sed -E "/^  tui  /d; \#^$OLD: line #d; /^paddock: error: invalid tool name ''\$/d; s#$R/tmp/(paddock|tmp)\.[A-Za-z0-9]+(/list)?#TMP#g; s#$R#ROOT#g; s/(PADDOCK_SESSION=|_ )[0-9a-f]{16}/\1ID/g" >"$T/$1.$2.out"
 }
 
 T=$(mktemp -d) || exit 2
