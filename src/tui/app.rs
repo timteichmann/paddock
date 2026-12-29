@@ -849,6 +849,10 @@ impl App {
                 self.ask_about("recreate", "Recreate the containers of", &note, &[]);
             }
             KeyCode::Char('u') => self.ask_undo(),
+            KeyCode::Char('H') => {
+                let text = "Check whether this host has what paddock needs? This changes nothing.";
+                self.ask("doctor", text.into(), "check it", Action::Run(vec!["doctor".into()]));
+            }
             KeyCode::Char('X') => self.ask_stop_all(),
             KeyCode::Char('R') => self.ask_recreate_outdated(),
             KeyCode::Char('D') => {
@@ -1250,7 +1254,12 @@ impl App {
             let warnings = (ok || self.warnings > 0).then_some(self.warnings);
             self.checked.insert(name.into(), Checked { warnings, at: self.now });
         }
-        if !ok && check.is_none() {
+        let doctor = command == "paddock doctor";
+        if doctor && self.dialog.is_none() {
+            // More than fits below.
+            self.dialog = Some(Dialog::Messages(0));
+        }
+        if !ok && check.is_none() && !doctor {
             self.message(format!("error: '{command}' failed"));
         }
         self.quitting
@@ -1892,6 +1901,14 @@ pub mod tests {
         a.finished(true);
         press(&mut a, "u");
         assert_eq!(a.dialog, None);
+    }
+
+    #[test]
+    fn doctor() {
+        let mut a = app();
+        assert_eq!(press(&mut a, "Hy"), run(&["doctor"]));
+        a.finished(false);
+        assert_eq!((a.dialog.clone(), a.messages.len()), (Some(Dialog::Messages(0)), 1));
     }
 
     #[test]

@@ -246,6 +246,10 @@ done
     t.keys("Ry")
     check("R recreates it", t.shows("recreated containers"), t.out)
     t.idle()
+    t.keys("Hy")
+    check("H checks the host", t.shows("problem(s),"), t.out)
+    t.keys("q")  # closes the messages
+    t.idle()
     t.keys("Tpy")
     check("p removes old images", t.shows("image(s) removed"), t.out)
     t.idle()

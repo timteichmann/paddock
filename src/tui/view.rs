@@ -34,7 +34,7 @@ In the log:
 a  allow the host of the selected denied request, or of the last one
 Enter  details of the selected request
 /  filter by host     d  denied only     End  follow the log again
-m  messages  q  quit; instances keep running
+m  messages  H  check this host    q  quit; instances keep running
 Mouse        click selects, answers or presses a key of the last line;
              hold Shift to mark text
 Actions ask first: y or n, or Up/Down and Enter. Esc is no.";
@@ -61,8 +61,8 @@ one directory of yours and reaches only the domains you allow. To make one:
   T  shows the tools: b builds the images of one, once
   n  asks for the directory and the domains
 
-It then shows up here, and Enter starts the agent in it. 'paddock doctor' checks
-that this host has what paddock needs.";
+It then shows up here, and Enter starts the agent in it. H checks whether
+this host has what paddock needs.";
 
 fn state_style(state: &str) -> Style {
     match state {
