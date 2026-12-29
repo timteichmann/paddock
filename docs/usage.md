@@ -43,6 +43,7 @@ lower one follows the proxy log of the selected instance.
 | `n`, `D` | create an instance; remove it (asks for its name) |
 | `a` | allow the host of the selected denied request, or of the last denied one |
 | `h` | show the blocked hosts, once each with the number of requests: `Space` marks some, `a` allows them |
+| `u` | take back what was allowed last; again for the one before, back to the start of the TUI |
 | `l`, `p`, `t`, `i` | show the allowlist, packages, tool settings or details such as the CPU and memory in use; `Esc` returns to the log |
 | `a`, `-`, `Space` | in these lists: add, remove, turn a setting on or off |
 | `/` | show only what contains the text you type: instances by name, tool or workspace, or requests by host, whichever pane is selected. `Esc` shows all again |

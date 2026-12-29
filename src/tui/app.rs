@@ -310,6 +310,9 @@ pub struct App {
     pub latest: HashMap<String, Option<String>>,
     pub place: Place,
     pub messages: Vec<String>,
+    /// Domains that were allowed here, by instance; the last ones can be taken
+    /// back.
+    allowed: Vec<(String, Vec<String>)>,
     /// The command that runs in the background.
     pub busy: Option<String>,
     /// Leave once the background command ends.
@@ -365,6 +368,7 @@ impl App {
             latest: HashMap::new(),
             place: Place::default(),
             messages: Vec::new(),
+            allowed: Vec::new(),
             busy: None,
             quitting: false,
             denied_only: false,
@@ -398,6 +402,7 @@ impl App {
         let exists = |n: &String| self.rows.iter().any(|r| r.summary.name == *n);
         self.logs.retain(|n, _| exists(n));
         self.checked.retain(|n, _| exists(n));
+        self.allowed.retain(|(n, _)| exists(n));
         if let Some(n) =
             self.select_next.take_if(|n| self.rows.iter().any(|r| r.summary.name == *n))
         {
@@ -843,6 +848,7 @@ impl App {
                 );
                 self.ask_about("recreate", "Recreate the containers of", &note, &[]);
             }
+            KeyCode::Char('u') => self.ask_undo(),
             KeyCode::Char('X') => self.ask_stop_all(),
             KeyCode::Char('R') => self.ask_recreate_outdated(),
             KeyCode::Char('D') => {
@@ -875,6 +881,39 @@ impl App {
             _ => Action::Run(command_line),
         };
         self.ask(command, text, command, action);
+    }
+
+    /// Remembers what can be taken back.
+    fn domains_changed(&mut self, name: &str, added: bool, domains: &[&str]) {
+        if added {
+            // The list of instances is from before; what it has already stays.
+            let row = self.rows.iter().find(|r| r.summary.name == name);
+            let old = |d: &str| {
+                let entries = row.iter().flat_map(|r| &r.allowlist);
+                entries.into_iter().any(|(s, e)| *s == Source::Instance && e == d)
+            };
+            let new: Vec<String> =
+                domains.iter().filter(|d| !old(d)).map(|d| d.to_string()).collect();
+            if !new.is_empty() {
+                self.allowed.push((name.into(), new));
+            }
+        } else {
+            for (_, l) in self.allowed.iter_mut().filter(|(n, _)| n == name) {
+                l.retain(|d| !domains.contains(&d.as_str()));
+            }
+            self.allowed.retain(|(_, l)| !l.is_empty());
+        }
+    }
+
+    /// Asks whether to take back what was allowed last, in any instance.
+    fn ask_undo(&mut self) {
+        let Some((name, domains)) = self.allowed.last() else {
+            return self.message("nothing was allowed since paddock was opened");
+        };
+        let text = format!("No longer let '{name}' reach {}?", domains.join(", "));
+        let mut args = ["domains", name, "rm"].map(String::from).to_vec();
+        args.extend_from_slice(domains);
+        self.ask("undo", text, "take it back", Action::Run(args));
     }
 
     fn ask_stop_all(&mut self) {
@@ -1198,6 +1237,10 @@ impl App {
     /// The background command ended. True if paddock should quit now.
     pub fn finished(&mut self, ok: bool) -> bool {
         let command = self.busy.take().unwrap_or_default();
+        let words: Vec<&str> = command.split(' ').collect();
+        if let (true, ["paddock", "domains", name, change, domains @ ..]) = (ok, &words[..]) {
+            self.domains_changed(name, *change == "add", domains);
+        }
         if ok && command.starts_with("paddock create ") {
             self.select_next = self.form.take().map(|f| f.fields[1].trim().into());
         }
@@ -1827,6 +1870,28 @@ pub mod tests {
             press(&mut a, pane);
             assert_eq!(press(&mut a, "y"), copied(want));
         }
+    }
+
+    #[test]
+    fn undo() {
+        let mut a = app();
+        assert_eq!((press(&mut a, "u"), a.dialog.clone()), (None, None));
+        // It has .ok.org already, so that is not taken back.
+        press(&mut a, "la.ok.org a.org b.org\n");
+        a.finished(true);
+        press(&mut a, "ac.org\n");
+        a.finished(true);
+        press(&mut a, "ad.org\n");
+        a.finished(false);
+        assert_eq!(press(&mut a, "uy"), run(&["domains", "api", "rm", "c.org"]));
+        // Still there, as removing it failed.
+        a.finished(false);
+        assert_eq!(press(&mut a, "uy"), run(&["domains", "api", "rm", "c.org"]));
+        a.finished(true);
+        assert_eq!(press(&mut a, "uy"), run(&["domains", "api", "rm", "a.org", "b.org"]));
+        a.finished(true);
+        press(&mut a, "u");
+        assert_eq!(a.dialog, None);
     }
 
     #[test]

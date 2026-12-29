@@ -26,7 +26,7 @@ b  shell     c  check the workspace before using git on the host
 s  start     x  stop       X  stop all instances
 r  recreate  R  recreate all that need it
 n  new       D  remove the instance, with its login
-h  blocked hosts, once each: Space marks, a allows them
+h  blocked hosts: Space marks, a allows them     u  undo an allow
 T  tools: build and update their images, remove old ones
 l p t i      allowlist, packages, settings, details; Esc for the log
              a adds, - removes, Space turns a setting on or off
