@@ -7,6 +7,15 @@ paddock: warning: directories in ROOT/ws/a that cannot be listed (x\ y): a git r
 $ paddock check a
 paddock: warning: directories in ROOT/ws/a that cannot be listed (.): a git repository in them stays hidden from this check, but git on the host can run what is configured there. Make them readable (chmod u+r) and check again before using git there
 -> 1
+$ paddock check a
+paddock: warning: nested git repositories in ROOT/ws/a (d): their config and hooks are writable by the agent, and git on the host runs them, also from 'git status' in ROOT/ws/a. See 'Git' in the paddock README before using git there
+-> 1
+$ paddock create claude b ROOT/ws/b
+paddock: created claude instance 'b' (workspace ROOT/ws/b). Start it with: paddock start b
+-> 0
+$ paddock check b
+paddock: warning: nested git repositories in ROOT/ws/b (.): their config and hooks are writable by the agent, and git on the host runs them, also from 'git status' in ROOT/ws/b. See 'Git' in the paddock README before using git there
+-> 1
 === podman
 network create --internal --disable-dns -o isolate=true --label paddock.instance=a pd-a-int 
 network create -o isolate=true --label paddock.instance=a pd-a-ext 
@@ -14,6 +23,12 @@ volume create --label paddock.instance=a pd-a-home
 run --rm --network=none --cap-drop=ALL localhost/paddock-proxy:latest sh -c openssl\ req\ -x509\ -newkey\ ec\ -pkeyopt\ ec_paramgen_curve:P-256\ -nodes\ -subj\ /CN=paddock\ -days\ 36500\ -keyout\ /tmp/key\ -out\ /tmp/cert\ 2\>/dev/null\ \&\&\ cat\ /tmp/key\ /tmp/cert 
 create --name pd-a-proxy --label paddock.instance=a --init --stop-timeout 5 --userns=keep-id --user UID:GID --cap-drop=ALL --security-opt=no-new-privileges --memory=256m --cpus=0.5 --pids-limit=256 --hostname pd-a-proxy --network pd-a-int:ip=10.89.1.254 --network pd-a-ext --read-only --tmpfs /tmp:rw\,mode=1777\,size=64m -v ROOT/home/.config/paddock/instances/a/proxy:/etc/paddock:ro localhost/paddock-proxy:latest 
 create --name pd-a-agent --label paddock.instance=a --init --stop-timeout 5 --userns=keep-id --user UID:GID --cap-drop=ALL --security-opt=no-new-privileges --memory=4g --cpus=8 --pids-limit=2048 --label paddock.tool=claude --label paddock.tool-version=2.0.0 --label paddock.packages= --label paddock.settings= --hostname a --network pd-a-int --dns=none --add-host pd-a-proxy:10.89.1.254 -v pd-a-home:/home/agent:U -v ROOT/ws/a:/workspace:bind -v ROOT/ws/a/.git:/workspace/.git:bind -v ROOT/ws/a/.git/config:/workspace/.git/config:ro\,bind -v ROOT/ws/a/.git/hooks:/workspace/.git/hooks:ro\,bind -v ROOT/ws/a/.git/info:/workspace/.git/info:ro\,bind -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=repack.updateServerInfo -e GIT_CONFIG_VALUE_0=false -v ROOT/ws/a/.git/commondir:/workspace/.git/commondir:ro\,bind --label paddock.git=protected --label paddock.git-commondir=protected --label paddock.git-info=protected --label paddock.git-alternates=none -v ROOT/ws/a/.claude:/workspace/.claude:ro\,bind --label paddock.protected=.claude -w /workspace -e HOME=/home/agent -e HTTPS_PROXY=http://pd-a-proxy:3128 -e https_proxy=http://pd-a-proxy:3128 -e HTTP_PROXY=http://pd-a-proxy:3128 -e http_proxy=http://pd-a-proxy:3128 -e NO_PROXY=localhost\,127.0.0.1 -e no_proxy=localhost\,127.0.0.1 -e NODE_USE_ENV_PROXY=1 -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 -e DISABLE_AUTOUPDATER=1 -e DISABLE_UPDATES=1 -e DISABLE_ERROR_REPORTING=1 -e DISABLE_FEEDBACK_COMMAND=1 -e CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1 -e ENABLE_CLAUDEAI_MCP_SERVERS=false -e CLAUDE_CODE_DISABLE_ARTIFACT=1 -e CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1 -e PADDOCK_INSTANCE=a -e PADDOCK_TOOL=claude localhost/paddock-claude:2.0.0 sleep infinity 
+network create --internal --disable-dns -o isolate=true --label paddock.instance=b pd-b-int 
+network create -o isolate=true --label paddock.instance=b pd-b-ext 
+volume create --label paddock.instance=b pd-b-home 
+run --rm --network=none --cap-drop=ALL localhost/paddock-proxy:latest sh -c openssl\ req\ -x509\ -newkey\ ec\ -pkeyopt\ ec_paramgen_curve:P-256\ -nodes\ -subj\ /CN=paddock\ -days\ 36500\ -keyout\ /tmp/key\ -out\ /tmp/cert\ 2\>/dev/null\ \&\&\ cat\ /tmp/key\ /tmp/cert 
+create --name pd-b-proxy --label paddock.instance=b --init --stop-timeout 5 --userns=keep-id --user UID:GID --cap-drop=ALL --security-opt=no-new-privileges --memory=256m --cpus=0.5 --pids-limit=256 --hostname pd-b-proxy --network pd-b-int:ip=10.89.1.254 --network pd-b-ext --read-only --tmpfs /tmp:rw\,mode=1777\,size=64m -v ROOT/home/.config/paddock/instances/b/proxy:/etc/paddock:ro localhost/paddock-proxy:latest 
+create --name pd-b-agent --label paddock.instance=b --init --stop-timeout 5 --userns=keep-id --user UID:GID --cap-drop=ALL --security-opt=no-new-privileges --memory=4g --cpus=8 --pids-limit=2048 --label paddock.tool=claude --label paddock.tool-version=2.0.0 --label paddock.packages= --label paddock.settings= --hostname b --network pd-b-int --dns=none --add-host pd-b-proxy:10.89.1.254 -v pd-b-home:/home/agent:U -v ROOT/ws/b:/workspace:bind -v ROOT/ws/b/.claude:/workspace/.claude:ro\,bind --label paddock.protected=.claude -w /workspace -e HOME=/home/agent -e HTTPS_PROXY=http://pd-b-proxy:3128 -e https_proxy=http://pd-b-proxy:3128 -e HTTP_PROXY=http://pd-b-proxy:3128 -e http_proxy=http://pd-b-proxy:3128 -e NO_PROXY=localhost\,127.0.0.1 -e no_proxy=localhost\,127.0.0.1 -e NODE_USE_ENV_PROXY=1 -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 -e DISABLE_AUTOUPDATER=1 -e DISABLE_UPDATES=1 -e DISABLE_ERROR_REPORTING=1 -e DISABLE_FEEDBACK_COMMAND=1 -e CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1 -e ENABLE_CLAUDEAI_MCP_SERVERS=false -e CLAUDE_CODE_DISABLE_ARTIFACT=1 -e CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1 -e PADDOCK_INSTANCE=b -e PADDOCK_TOOL=claude localhost/paddock-claude:2.0.0 sleep infinity 
 === files
 -rw-r--r-- ROOT/home/.config/paddock/images -> 
 -rw-r--r-- ROOT/home/.config/paddock/instances/a/domains.txt -> 
@@ -24,11 +39,24 @@ create --name pd-a-agent --label paddock.instance=a --init --stop-timeout 5 --us
 -rw-r--r-- ROOT/home/.config/paddock/instances/a/settings.txt -> 
 -rw-r--r-- ROOT/home/.config/paddock/instances/a/tool -> 
 -rw-r--r-- ROOT/home/.config/paddock/instances/a/workspace -> 
+-rw-r--r-- ROOT/home/.config/paddock/instances/b/domains.txt -> 
+-rw-r--r-- ROOT/home/.config/paddock/instances/b/packages.txt -> 
+-rw-r--r-- ROOT/home/.config/paddock/instances/b/proxy/allowlist.txt -> 
+-rw-r--r-- ROOT/home/.config/paddock/instances/b/proxy/squid.conf -> 
+-rw-r--r-- ROOT/home/.config/paddock/instances/b/proxy/tls.pem -> 
+-rw-r--r-- ROOT/home/.config/paddock/instances/b/settings.txt -> 
+-rw-r--r-- ROOT/home/.config/paddock/instances/b/tool -> 
+-rw-r--r-- ROOT/home/.config/paddock/instances/b/workspace -> 
 -rw-r--r-- ROOT/ws/a/.git/commondir -> 
 -rw-r--r-- ROOT/ws/a/.git/config -> 
+-rw-r--r-- ROOT/ws/b/HEAD -> 
+-rw-r--r-- ROOT/ws/b/objects -> 
+-rw-r--r-- ROOT/ws/b/refs -> 
 drwx------ ROOT/home/.config/paddock/instances -> 
 drwxr-xr-x ROOT/home/.config/paddock/instances/a -> 
 drwxr-xr-x ROOT/home/.config/paddock/instances/a/proxy -> 
+drwxr-xr-x ROOT/home/.config/paddock/instances/b -> 
+drwxr-xr-x ROOT/home/.config/paddock/instances/b/proxy -> 
 drwxr-xr-x ROOT/ws/a -> 
 drwxr-xr-x ROOT/ws/a/.claude -> 
 drwxr-xr-x ROOT/ws/a/.git -> 
@@ -38,6 +66,9 @@ drwxr-xr-x ROOT/ws/a/.git/objects ->
 drwxr-xr-x ROOT/ws/a/.git/objects/info -> 
 drwxr-xr-x ROOT/ws/a/.git/refs -> 
 drwxr-xr-x ROOT/ws/a/.git/worktrees -> 
+drwxr-xr-x ROOT/ws/a/d -> 
+drwxr-xr-x ROOT/ws/b -> 
+drwxr-xr-x ROOT/ws/b/.claude -> 
 --- ROOT/home/.config/paddock/images
 claude=2.0.0
 --- ROOT/home/.config/paddock/instances/a/domains.txt
@@ -133,3 +164,96 @@ ssl_bump terminate all
 claude
 --- ROOT/home/.config/paddock/instances/a/workspace
 ROOT/ws/a
+--- ROOT/home/.config/paddock/instances/b/domains.txt
+# extra domains for instance b (example.com or .example.com)
+--- ROOT/home/.config/paddock/instances/b/packages.txt
+# extra pacman packages for instance b, built into its own image
+--- ROOT/home/.config/paddock/instances/b/proxy/allowlist.txt
+# generated by paddock: domains.txt + tools/claude/domains.txt + instances/b/domains.txt
+api.anthropic.com
+claude.ai
+platform.claude.com
+paddock.invalid
+--- ROOT/home/.config/paddock/instances/b/proxy/squid.conf
+# generated by paddock for instance 'b' - do not edit, regenerated on start
+# and on every 'paddock domains' change.
+
+# Listen on the internal network only.
+http_port 10.89.1.254:3128
+# From this proxy to itself, see below.
+http_port 127.0.0.1:3129 ssl-bump tls-cert=/etc/paddock/tls.pem generate-host-certificates=off
+cache_peer 127.0.0.1 parent 3129 0 no-query no-digest no-netdb-exchange name=paddock_tls
+icp_port 0
+htcp_port 0
+
+pid_filename /tmp/squid.pid
+coredump_dir /tmp
+cache deny all
+cache_mem 8 MB
+via off
+forwarded_for delete
+httpd_suppress_version_string on
+shutdown_lifetime 1 seconds
+logfile_rotate 0
+
+logformat paddock paddock-access %{%Y-%m-%dT%H:%M:%S%z}tl %>a %rm %>rd %>rP %Ss %>Hs
+# A name in a TLS connection that is not allowed, as a denied request for it.
+logformat paddock_name paddock-access %{%Y-%m-%dT%H:%M:%S%z}tl %>a CONNECT %#ssl::>sni %>rP TCP_DENIED 403
+acl agent_net src 10.89.1.0/24
+acl self src 10.89.1.254/32 127.0.0.1/32
+acl tls_port localport 3129
+acl probe_name dstdomain -n paddock.invalid
+acl allowed_name ssl::server_name "/etc/paddock/allowlist.txt"
+access_log stdio:/dev/stdout paddock agent_net !self
+access_log stdio:/dev/stdout paddock_name tls_port !allowed_name
+cache_log /dev/stderr
+
+acl allowlist dstdomain -n "/etc/paddock/allowlist.txt"
+acl CONNECT method CONNECT
+acl port_https port 443
+acl port_http port 80
+acl proto_http proto HTTP
+# Loopback, "this network", RFC 1918, CGNAT, link-local, IETF/test/benchmark
+# ranges, multicast/reserved; IPv6 loopback/unspecified, NAT64, ULA, link-local,
+# documentation, multicast. No ::ffff:0:0/96: with IPv6 on, Squid stores IPv4
+# addresses v4-mapped, so that entry equals 0.0.0.0/0 and would deny every IPv4
+# destination. Mapped addresses are matched by the IPv4 entries instead.
+acl forbidden_dst dst 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.88.99.0/24 192.168.0.0/16 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 224.0.0.0/4 240.0.0.0/4
+acl forbidden_dst dst ::/128 ::1/128 64:ff9b::/96 64:ff9b:1::/48 fc00::/7 fe80::/10 fec0::/10 2001:db8::/32 ff00::/8
+
+http_access deny !agent_net !tls_port
+http_access deny tls_port !self
+http_access deny tls_port !CONNECT
+http_access deny !allowlist
+http_access deny CONNECT !port_https
+http_access deny !CONNECT !port_http
+http_access deny !CONNECT !proto_http
+# paddock's own request after a start, see PROBE; not worth a DNS lookup.
+http_access allow CONNECT self probe_name
+http_access deny forbidden_dst
+http_access allow agent_net
+http_access allow tls_port self
+http_access deny all
+
+# An allowed host can share its servers with others (a CDN), and the name in the
+# TLS connection chooses between them. So allowed tunnels go through tls_port,
+# which reads that name, passes the connection on as it is, or ends it. Not on
+# the first port: Squid would answer denied requests there with a certificate of
+# its own instead of 403.
+cache_peer_access paddock_tls allow CONNECT !tls_port
+cache_peer_access paddock_tls deny all
+never_direct allow CONNECT !tls_port
+acl step1 at_step SslBump1
+ssl_bump peek step1
+ssl_bump splice allowed_name
+ssl_bump terminate all
+
+--- ROOT/home/.config/paddock/instances/b/proxy/tls.pem
+-----BEGIN PRIVATE KEY-----
+-----BEGIN CERTIFICATE-----
+--- ROOT/home/.config/paddock/instances/b/settings.txt
+# tool settings that are on for instance b (see paddock settings b list)
+--- ROOT/home/.config/paddock/instances/b/tool
+claude
+--- ROOT/home/.config/paddock/instances/b/workspace
+ROOT/ws/b

@@ -276,6 +276,9 @@ s_git_hidden() {
   # Only what can be entered: git cannot use the others either.
   mkdir -p "$w/no/sub/.git" "$w/x y/sub/.git"; chmod 0 "$w/no"; chmod 0311 "$w/x y"; p check a
   chmod 0755 "$w/no" "$w/x y"; del "$w/no" "$w/x y"; chmod 0311 "$w"; p check a; chmod 0755 "$w"
+  # objects and refs can be files for git. Without a .git also in the workspace itself.
+  mkdir "$w/d"; echo x | tee "$w/d/HEAD" "$w/d/objects" >"$w/d/refs"; p check a
+  p create claude b "$R/ws/b"; mv "$w/d"/* "$R/ws/b"; p check b
 }
 
 # Paths in .git/config: those the agent can write to are reported.

@@ -222,9 +222,11 @@ struct Found {
 }
 
 /// True if git may take `d`, which has a HEAD, for a repository: with objects and
-/// refs, or with commondir.
+/// refs, or with commondir. Of any type, as git only asks whether it may enter them,
+/// which is also true for a file that can be executed.
 fn is_repo(d: &Path) -> bool {
-    d.join("objects").is_dir() && d.join("refs").is_dir() || d.join("commondir").exists()
+    let has = |name| exists_or_link(&d.join(name));
+    has("objects") && has("refs") || has("commondir")
 }
 
 /// Searches workspace `ws`. The top-level .git is skipped, and so is what lies
