@@ -53,6 +53,19 @@ class Tui:
         plain = lambda: re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\s", "", self.out.decode(errors="replace"))
         return self.until(lambda: want in plain())
 
+    def idle(self):
+        """Waits until the command in the background has ended, as only one runs
+        at a time."""
+        def runs(stat):
+            try:
+                parent = int(stat.read_text().rsplit(")", 1)[1].split()[1])
+                return parent == self.pid and os.readlink(stat.parent / "exe") == PADDOCK
+            except (OSError, IndexError, ValueError):  # it ended meanwhile
+                return False
+
+        self.until(lambda: not any(runs(p) for p in Path("/proc").glob("[0-9]*/stat")), 10)
+        self.until(lambda: False, 0.25)  # it is noticed every 0.1 s
+
     def keys(self, k):
         self.out = b""
         os.write(self.fd, k.encode())
@@ -162,10 +175,10 @@ done
     t.keys("y")
     check("y allows the domain", t.until(lambda: "\nblocked.org\n" in domains()), domains())
     check("... and reloads the proxy", t.shows("proxy reloaded"), t.out)
-    time.sleep(0.3)
+    t.idle()
     t.keys("uy")
     check("u takes it back", t.until(lambda: "blocked.org" not in domains()), domains())
-    time.sleep(0.3)
+    t.idle()
     t.keys("\ry")
     check("Enter attaches", t.until(lambda: "\nsession\n" in calls()), t.out)
     check("... without the mouse", t.out.rfind(b"\x1b[?1000l") > t.out.rfind(b"\x1b[?1000h"), t.out)
@@ -188,11 +201,11 @@ done
     t.shows("No session is open")
     check("x asks", "stop -t 5 pd-a-agent" not in calls(), calls())
     t.keys("\r")
-    time.sleep(0.3)
+    t.idle()
     check("Enter alone is no", "stop -t 5 pd-a-agent" not in calls(), calls())
     t.keys("xk\r")
     check("k and Enter stop it", t.shows("stopped") and "stop -t 5 pd-a-agent" in calls(), t.out)
-    time.sleep(0.3)
+    t.idle()
     other = Tui(env, "shell", "a")
     check("another terminal opens a shell", other.until(lambda: calls().count("\nsession\n") == 2), other.out)
     time.sleep(2.2)  # until the next look at the instances
@@ -211,17 +224,17 @@ done
     check("p and a ask for packages", t.shows("add packages"), t.out)
     t.keys("jq tree\r")
     check("... which are built", t.shows("RECREATE") and "needed jq tree" in calls(), t.out)
-    time.sleep(0.3)
+    t.idle()
     t.keys("-y")
     check("- removes one", t.until(lambda: "needed tree" in calls()), calls()[-300:])
-    time.sleep(0.5)
+    t.idle()
     t.keys("t y")
     check("Space turns a setting on",
           t.until(lambda: "\nquiet\n" in (cfg / "instances/a/settings.txt").read_text()), t.out)
-    time.sleep(0.5)
+    t.idle()
     t.keys("ry")
     check("r recreates", t.shows("recreated containers"), t.out)
-    time.sleep(0.3)
+    t.idle()
     t.keys("T\x1b[B")
     check("T shows the tools", t.shows("9.9.9"), t.out)
     t.keys("v")
@@ -229,27 +242,27 @@ done
     t.keys("2.0.0\r")
     check("v builds a version", t.until(lambda: "sh=2.0.0" in (cfg / "images").read_text()), t.out)
     check("... which the instance does not use yet", t.shows("version"), t.out)
-    time.sleep(0.3)
+    t.idle()
     t.keys("Ry")
     check("R recreates it", t.shows("recreated containers"), t.out)
-    time.sleep(0.3)
+    t.idle()
     t.keys("Tpy")
     check("p removes old images", t.shows("image(s) removed"), t.out)
-    time.sleep(0.3)
+    t.idle()
     t.keys("la")
     check("l and a ask for a domain", t.shows("add a domain"), t.out)
     t.keys("new.org\r")
     check("... which is added", t.until(lambda: "\nnew.org\n" in domains()), domains())
-    time.sleep(0.5)
+    t.idle()
     t.keys("\x1b[F-y")
     check("- removes the selected one", t.until(lambda: "new.org" not in domains()), domains())
-    time.sleep(0.5)
+    t.idle()
     t.keys("Da")
     t.shows("Type the name")
     t.keys("\r")
     check("D removes the instance", t.until(lambda: not (cfg / "instances/a").exists()), t.out)
     check("... and the workspace stays", (r / "ws").is_dir() and t.shows("No instances yet"), t.out)
-    time.sleep(0.3)
+    t.idle()
     t.keys("qy")
     check("q quits", t.ends() == 0, t.out)
     check("... and restores the terminal", b"\x1b[?1049l" in t.out and b"\x1b[?1000l" in t.out, t.out)
