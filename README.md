@@ -177,7 +177,8 @@ image rebuilt with the same version (`build --refresh`).
 The horse shows what the selected instance does: it grazes while there are no
 requests, gallops while some go through, looks up for 10 seconds when one was
 denied, and sleeps when the instance is stopped. It needs a terminal of at least
-88x24 characters; `mascot=no` in `~/.config/paddock/config` turns it off.
+88x24 characters and has the version of paddock below it; `mascot=no` in
+`~/.config/paddock/config` turns both off.
 
 The TUI runs the commands above, so it does what they do; their warnings appear
 under the log. To create instances or change packages and settings, use the

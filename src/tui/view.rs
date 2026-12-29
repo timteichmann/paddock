@@ -37,6 +37,9 @@ End          follow the log again
 m            all messages
 q            quit; instances keep running";
 
+/// Shown below the mascot.
+const VERSION: &str = concat!("paddock ", env!("CARGO_PKG_VERSION"));
+
 const WELCOME: &str = "\
 No instances yet. An instance runs a coding agent in its own container: it sees
 one directory of yours and reaches only the domains you allow. To make one:
@@ -82,9 +85,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let mascot = app.pose.is_some() && screen.height >= 24 && screen.width >= 88;
     let table = match (welcome, mascot) {
         (true, false) => 0,
-        (true, true) => mascot::HEIGHT,
+        (true, true) => mascot::HEIGHT + 1,
         (false, false) => table,
-        (false, true) => table.max(mascot::HEIGHT),
+        (false, true) => table.max(mascot::HEIGHT + 1),
     };
     let messages = if app.messages.is_empty() { 0 } else { 6 };
     let [top, log, bottom, keys] = Layout::vertical([
@@ -103,7 +106,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if mascot && let (Some(m), Some(pose)) = (&app.mascot, app.pose) {
         let x = if welcome { top.x } else { corner.x } + 1;
         let area = Rect { x, width: mascot::WIDTH, ..corner };
-        f.render_widget(Paragraph::new(m.lines(pose)), area);
+        let mut lines = m.lines(pose);
+        lines.push(Line::from(VERSION).dim().centered());
+        f.render_widget(Paragraph::new(lines), area);
     }
     if welcome {
         f.render_widget(
@@ -403,12 +408,16 @@ mod tests {
         assert!(a.animate(Duration::ZERO) && !a.animate(Duration::ZERO));
         let s = screen(&mut a, 100, 24);
         println!("{s}");
-        assert!(s.contains('▄') && s.contains("/home/u/src/web"));
+        assert!(s.contains('▄') && s.contains("/home/u/src/web") && s.contains(VERSION));
         assert!(!screen(&mut a, 80, 24).contains('▄') && !screen(&mut a, 100, 20).contains('▄'));
         a.set_rows(Vec::new());
         let s = screen(&mut a, 100, 24);
         println!("{s}");
-        assert!(s.contains('▄') && s.contains("this host has what paddock needs"));
+        assert!(
+            s.contains('▄')
+                && s.contains("this host has what paddock needs")
+                && s.contains(VERSION)
+        );
         a.mascot = None;
         a.animate(Duration::ZERO);
         assert!(!screen(&mut a, 100, 24).contains('▄'));
