@@ -86,8 +86,8 @@ off. `paddock attach` never uses them.
 | `F8` | close the session: ends the agent and returns to the TUI, after a question |
 | `F12` | the prefix for the other keys of tmux: `F12` `[` scrolls, `q` ends that |
 
-- The right pane is **not** in the sandbox. It is marked `HOST` in red, and so is every pane
-  but that of the agent. See [Security](security.md) before you run what the agent wrote.
+- The right pane is **not** in the sandbox. It is marked `host: <name>` in red, and so is every
+  pane but that of the agent, which is marked `paddock container: <name>` in green. See [Security](security.md) before you run what the agent wrote.
 - Each time before the shell opens, the workspace is checked (as with `c`). If there are
   warnings, the pane shows them and asks first, as a prompt may already run git.
 - The workspace is checked again each time you go to that pane (`F6` or a click), as the agent

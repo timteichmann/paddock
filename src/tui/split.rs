@@ -146,6 +146,7 @@ pub fn command(ctx: &Ctx, args: &[&str]) -> Res<Option<Command>> {
     // The panes start in tmux's directory. Not with -c, which expands formats.
     c.current_dir(ws);
     c.args(["start-server", ";", "set", "-g", "@paddock_width", &width.to_string(), ";"]);
+    c.args(["set", "-g", "@paddock_name", name, ";"]);
     c.args(["set", "-g", "mouse", if ctx.cfg("mouse") == "yes" { "on" } else { "off" }, ";"]);
     c.args(["set", "-g", "default-command", &format!("exec {}", script(HOST_PANE)), ";"]);
     c.args(["set", "-g", "@paddock_recheck", &script(RECHECK), ";"]);

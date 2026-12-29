@@ -338,8 +338,8 @@ def split(tmp):
         return t.shows("paddock instances") and tmux("list-sessions") == ""
 
     check("a wide terminal is split", attach() and panes(["agent*", "host"]), t.out)
-    check("... and says which pane is the host", t.shows("HOST: your shell, not the sandbox"), t.out)
-    check("... and which the agent", t.shows("agent: a"), t.out)
+    check("... and says which pane is the host", t.shows("host: a"), t.out)
+    check("... and which the agent", t.shows("paddock container: a"), t.out)
     t.keys("hello\n")
     check("the agent has the keys", t.shows("<hello>"), t.out)
     tmux("set-buffer", "secret")
