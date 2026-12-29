@@ -101,7 +101,7 @@ def setup(tmp):
     podman = r / "bin/podman"
     podman.write_text(
         f"""#!/bin/bash
-if [[ "$1 $2" == "exec -it" ]]; then echo "session" >>"$STUB/calls"; echo $$ >"$STUB/session"; exec "{r}/bin/session-tool"; fi
+if [[ "$1 $2" == "exec -it" ]]; then echo $$ >"$STUB/session"; echo "session" >>"$STUB/calls"; exec "{r}/bin/session-tool"; fi
 [[ ! -e "$STUB/hangup" || "$*" != *"kill -HUP"* ]] || kill -HUP "$(<"$STUB/session")" 2>/dev/null
 "{HERE}/podman-stub" "$@" || exit
 [[ "$1 $2" != "logs --follow" ]] || exec sleep 60

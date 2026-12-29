@@ -27,8 +27,11 @@ trap : INT
 name=$1; shift
 "$@"
 code=$?
+# For F8. Twice, as F8 may have ended the first instead of paddock.
+tmux set -p @paddock_state ended || tmux set -p @paddock_state ended
 [ "$code" = 0 ] && how= || how=" with exit status $code"
 if [ "$(tmux show-options -wqv @paddock_return)" != 1 ] || ! "$1" check "$name" >/dev/null 2>&1; then
+  tmux set -p @paddock_state asks
   printf "\nSession of '%s' ended%s. Press Enter to return to paddock.\n" "$name" "$how"
   [ "$(tmux list-panes -s | wc -l)" = 1 ] ||
     printf 'If a command still runs in the host shell, that stays open until you exit it.\n'
