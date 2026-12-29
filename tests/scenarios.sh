@@ -113,7 +113,7 @@ s_workspaces() {
 s_config() {
   ready; p create claude a "$R/ws/a"
   local l
-  for l in x bogus=1 Bad=1 relabel=q stop_on_exit=maybe agent_pids_limit=x agents_md=no \
+  for l in x bogus=1 Bad=1 relabel=q stop_on_exit=maybe mascot=maybe agent_pids_limit=x agents_md=no \
     $' relabel=z # c\nagent_memory=\nproxy_cpus=2'; do echo "$l" >"$C/config"; p recreate a; done
   echo 'include x' >"$C/squid-extra.conf"; p start a; p domains a add b.org
   cat "$C/instances/a/proxy/squid.conf"

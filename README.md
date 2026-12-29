@@ -174,6 +174,11 @@ The column `RECREATE` appears when packages, settings or the version of the tool
 changed since an instance's containers were created. It does not notice a tool
 image rebuilt with the same version (`build --refresh`).
 
+The horse shows what the selected instance does: it grazes while there are no
+requests, gallops while some go through, looks up for 10 seconds when one was
+denied, and sleeps when the instance is stopped. It needs a terminal of at least
+88x24 characters; `mascot=no` in `~/.config/paddock/config` turns it off.
+
 The TUI runs the commands above, so it does what they do; their warnings appear
 under the log. To create instances or change packages and settings, use the
 commands. In scripts and pipes, `paddock` without a command prints the help.
@@ -253,7 +258,7 @@ source.
 `config` settings (empty value disables a limit): `agent_memory=4g`,
 `agent_cpus=8`, `agent_pids_limit=2048`, `proxy_memory=256m`, `proxy_cpus=0.5`,
 `proxy_pids_limit=256`, `relabel=` (`z`/`Z` on SELinux hosts),
-`stop_on_exit=yes` (see [Stopping](#stopping)). Limit and `env` changes take effect
+`stop_on_exit=yes` (see [Stopping](#stopping)), `mascot=yes` (see [TUI](#tui)). Limit and `env` changes take effect
 on `paddock recreate <name>`.
 
 ### Per-instance packages

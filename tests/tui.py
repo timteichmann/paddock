@@ -121,6 +121,9 @@ done
     t = Tui(env, "tui")
     check("shows the instance", t.shows("created"), t.out)
     check("shows the log", t.shows("blocked.org"), t.out)
+    check("shows the horse", "▀" in t.out.decode(errors="replace"), t.out)
+    t.out = b""
+    check("... asleep, as the instance is stopped", t.shows("zzz"), t.out)
     t.keys("s")
     check("s starts it", t.shows("is running") and "start pd-a-agent" in calls(), t.out)
     check("... and the state changes", t.shows("running"), t.out)

@@ -5,10 +5,12 @@
 //! `Action`, which the main loop carries out.
 
 use std::collections::VecDeque;
+use std::time::Duration;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::{ListState, TableState};
 
+use super::mascot::{Mascot, Pose};
 use crate::config::Summary;
 use crate::domains::covering;
 use crate::proxy::{Access, Source};
@@ -88,6 +90,9 @@ pub struct App {
     pub allowlist_state: ListState,
     pub table: TableState,
     pub list: ListState,
+    /// None if it is turned off.
+    pub mascot: Option<Mascot>,
+    pub pose: Option<Pose>,
     log: VecDeque<(u64, Access)>,
     next_entry: u64,
     /// Selected request; None follows the end of the log.
@@ -112,6 +117,8 @@ impl App {
             allowlist_state: ListState::default(),
             table: TableState::default(),
             list: ListState::default(),
+            mascot: None,
+            pose: None,
             log: VecDeque::new(),
             next_entry: 0,
             cursor: None,
@@ -162,14 +169,26 @@ impl App {
         self.messages.drain(..extra);
     }
 
+    /// Moves the mascot to its pose at `now`, the time since the epoch. True
+    /// if that changed.
+    pub fn animate(&mut self, now: Duration) -> bool {
+        // Without instances it is awake, to welcome the user.
+        let stopped =
+            self.row().is_some_and(|r| !matches!(r.summary.state.as_str(), "running" | "partial"));
+        let pose = self.mascot.as_ref().map(|m| m.pose(stopped, now));
+        std::mem::replace(&mut self.pose, pose) != pose
+    }
+
     // ---------------------------------------------------------------- log --
 
     pub fn clear_log(&mut self) {
         self.log.clear();
+        self.mascot.iter_mut().for_each(Mascot::reset);
         self.cursor = None;
     }
 
     pub fn add_access(&mut self, a: Access) {
+        self.mascot.iter_mut().for_each(|m| m.request(&a));
         if self.log.len() == MAX_LOG {
             self.log.pop_front();
         }

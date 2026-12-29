@@ -8,13 +8,14 @@
 //! warnings do not end up in the middle of the screen.
 
 mod app;
+mod mascot;
 mod view;
 mod worker;
 
 use std::io::{IsTerminal, stdin, stdout};
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{self, KeyEventKind};
@@ -26,6 +27,7 @@ use crate::config::Ctx;
 use crate::signals;
 use crate::ui::{Fail, Res, err_line};
 use app::{Action, App};
+use mascot::Mascot;
 use worker::{Event, Follower};
 
 /// The log that is shown.
@@ -83,8 +85,13 @@ pub fn run(ctx: Ctx) -> Res<()> {
 fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>) -> Res<()> {
     let (tx, events) = channel();
     let (wake, woken) = channel();
-    worker::poll_instances(ctx, woken, tx.clone());
     let mut app = App::new();
+    if ctx.cfg("mascot") == "yes" {
+        let truecolor =
+            std::env::var("COLORTERM").is_ok_and(|c| matches!(c.as_str(), "truecolor" | "24bit"));
+        app.mascot = Some(Mascot::new(truecolor));
+    }
+    worker::poll_instances(ctx, woken, tx.clone());
     let mut log = Log::default();
     let mut redraw = true;
     loop {
@@ -117,6 +124,7 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>) -> Res<()> {
             }
         }
         log.update(&mut app, &tx);
+        redraw |= app.animate(SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default());
         if redraw {
             terminal.draw(|f| view::draw(f, &mut app))?;
             redraw = false;

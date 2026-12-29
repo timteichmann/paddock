@@ -17,6 +17,9 @@ $ paddock recreate a
 paddock: error: config: stop_on_exit must be 'yes' or 'no'
 -> 1
 $ paddock recreate a
+paddock: error: config: mascot must be 'yes' or 'no'
+-> 1
+$ paddock recreate a
 paddock: error: config: agent_pids_limit must be a number or empty
 -> 1
 $ paddock recreate a

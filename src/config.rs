@@ -191,8 +191,10 @@ impl Ctx {
         if !matches!(self.cfg("relabel"), "" | "z" | "Z") {
             die!("config: relabel must be empty, 'z' or 'Z'");
         }
-        if !matches!(self.cfg("stop_on_exit"), "yes" | "no") {
-            die!("config: stop_on_exit must be 'yes' or 'no'");
+        for k in ["stop_on_exit", "mascot"] {
+            if !matches!(self.cfg(k), "yes" | "no") {
+                die!("config: {k} must be 'yes' or 'no'");
+            }
         }
         for k in ["agent_pids_limit", "proxy_pids_limit"] {
             if !self.cfg(k).bytes().all(|c| c.is_ascii_digit()) {

@@ -10,6 +10,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Cell, Clear, List, ListItem, Paragraph, Row, Table, Wrap};
 
 use super::app::{App, Dialog, Focus};
+use super::mascot;
 use crate::proxy::Access;
 
 const HELP: &str = "\
@@ -75,7 +76,16 @@ fn message_line(m: &str) -> Line<'static> {
 pub fn draw(f: &mut Frame, app: &mut App) {
     // Borders and header around the rows, at most 40% of the screen.
     let table = (app.rows.len() as u16 + 3).clamp(4, (f.area().height * 2 / 5).max(4));
-    let table = if app.loaded && app.rows.is_empty() { 0 } else { table };
+    let welcome = app.loaded && app.rows.is_empty();
+    // The mascot stands next to the instances, if there is room for both.
+    let screen = f.area();
+    let mascot = app.pose.is_some() && screen.height >= 24 && screen.width >= 88;
+    let table = match (welcome, mascot) {
+        (true, false) => 0,
+        (true, true) => mascot::HEIGHT,
+        (false, false) => table,
+        (false, true) => table.max(mascot::HEIGHT),
+    };
     let messages = if app.messages.is_empty() { 0 } else { 6 };
     let [top, log, bottom, keys] = Layout::vertical([
         Constraint::Length(table),
@@ -84,7 +94,18 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Constraint::Length(1),
     ])
     .areas(f.area());
-    if table == 0 {
+    let [top, corner] = Layout::horizontal([
+        Constraint::Fill(1),
+        // One column to the left of it.
+        Constraint::Length(if mascot { mascot::WIDTH + 1 } else { 0 }),
+    ])
+    .areas(top);
+    if mascot && let (Some(m), Some(pose)) = (&app.mascot, app.pose) {
+        let x = if welcome { top.x } else { corner.x } + 1;
+        let area = Rect { x, width: mascot::WIDTH, ..corner };
+        f.render_widget(Paragraph::new(m.lines(pose)), area);
+    }
+    if welcome {
         f.render_widget(
             Paragraph::new(WELCOME)
                 .block(block(" paddock ".into(), true))
@@ -319,6 +340,8 @@ fn dialog(f: &mut Frame, app: &App, d: &Dialog) {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -371,6 +394,24 @@ mod tests {
         press(&mut a, "ap");
         let s = screen(&mut a, 90, 20);
         assert!(s.contains("to confirm: ap_") && s.contains("Esc    cancel"), "{s}");
+    }
+
+    #[test]
+    fn mascot_has_room() {
+        let mut a = app();
+        a.mascot = Some(mascot::Mascot::new(true));
+        assert!(a.animate(Duration::ZERO) && !a.animate(Duration::ZERO));
+        let s = screen(&mut a, 100, 24);
+        println!("{s}");
+        assert!(s.contains('▄') && s.contains("/home/u/src/web"));
+        assert!(!screen(&mut a, 80, 24).contains('▄') && !screen(&mut a, 100, 20).contains('▄'));
+        a.set_rows(Vec::new());
+        let s = screen(&mut a, 100, 24);
+        println!("{s}");
+        assert!(s.contains('▄') && s.contains("this host has what paddock needs"));
+        a.mascot = None;
+        a.animate(Duration::ZERO);
+        assert!(!screen(&mut a, 100, 24).contains('▄'));
     }
 
     #[test]
