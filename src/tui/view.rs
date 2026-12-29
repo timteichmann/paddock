@@ -19,7 +19,6 @@ use crate::proxy::Access;
 const HELP: &str = "\
 Tab          switch between the instances and the pane below
 Up/Down j/k  select; also PgUp, PgDn, Home, End
-
 Enter        attach: run the tool in the instance
 Y            attach with --yolo: the tool does not ask
 b  shell     c  check the workspace before using git on the host
@@ -33,6 +32,7 @@ In the log:
 a            allow the host of the selected denied request
              (of the last one if none is selected)
 d  denied requests only        End  follow the log again
+h            blocked hosts, once each: Space marks, a allows them
 
 m  messages  q  quit; instances keep running
 Mouse        click selects, answers or presses a key of the last line;
@@ -49,7 +49,7 @@ const KEYS: [(KeyCode, &str); 8] = [
     (KeyCode::Char('s'), "s start"),
     (KeyCode::Char('x'), "x stop"),
     (KeyCode::Char('a'), "a allow"),
-    (KeyCode::Char('l'), "l allowlist"),
+    (KeyCode::Char('h'), "h blocked"),
     (KeyCode::Char('n'), "n new"),
     (KeyCode::Char('?'), "? keys"),
     (KeyCode::Char('q'), "q quit"),
@@ -278,6 +278,21 @@ fn pane(f: &mut Frame, app: &mut App, area: Rect) {
     };
     let line = |start: Span<'static>, rest: &str| Line::from(vec![start, rest.to_string().into()]);
     let (what, keys, items): (_, _, Vec<Line>) = match app.pane {
+        Pane::Blocked => {
+            let items = app.blocked().into_iter().map(|b| {
+                let mark = if app.marked.contains(&b.host) { "[x] " } else { "[ ] " };
+                let last = b.last.get(11..19).unwrap_or(&b.last).to_string();
+                Line::from(vec![
+                    if b.problem().is_some() { "    ".into() } else { mark.into() },
+                    last.dim(),
+                    format!("{:>5}x  ", b.count).into(),
+                    b.host.clone().fg(Color::Red),
+                    format!(":{}", b.port).into(),
+                    if b.problem().is_some() { "  cannot be allowed".dim() } else { "".into() },
+                ])
+            });
+            ("blocked hosts", "Space marks, a allows", items.collect())
+        }
         Pane::Packages => {
             let items = row.packages.iter().map(|p| p.clone().into()).collect();
             ("packages", "a add, - remove", items)
@@ -631,6 +646,19 @@ mod tests {
     }
 
     #[test]
+    fn blocked_hosts() {
+        let mut a = app();
+        a.add_access("api", access("CONNECT x.org 443 TCP_DENIED 403"));
+        a.add_access("api", access("CONNECT x.org 443 TCP_DENIED 403"));
+        a.add_access("api", access("CONNECT 1.2.3.4 443 TCP_DENIED 403"));
+        press(&mut a, "h ");
+        let s = screen(&mut a, 90, 20);
+        println!("{s}");
+        assert!(s.contains("[x] 10:00:00    2x  x.org:443"));
+        assert!(s.contains("    10:00:00    1x  1.2.3.4:443  cannot be allowed"));
+    }
+
+    #[test]
     fn sizes() {
         assert_eq!([None, Some(&0), Some(&1_960_000_000)].map(size), ["-", "0.0 GB", "2.0 GB"]);
     }
@@ -687,8 +715,8 @@ mod tests {
     fn small_screens_and_all_dialogs() {
         for (w, h) in [(1, 1), (10, 5), (40, 10), (200, 60)] {
             for keys in [
-                "", "?", "m", "x", "a", "Y", "r", "D", "l", "la", "p", "pa", "p-", "t", "t ", "n",
-                "q", "\n",
+                "", "?", "m", "x", "a", "h", "h a", "Y", "r", "D", "l", "la", "p", "pa", "p-", "t",
+                "t ", "n", "q", "\n",
             ] {
                 let mut a = app();
                 a.tools = vec![Tool { name: "claude".into(), settings: vec![] }];

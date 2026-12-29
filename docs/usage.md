@@ -38,13 +38,14 @@ lower one follows the proxy log of the selected instance.
 | `c` | check the workspace |
 | `n`, `D` | create an instance; remove it (asks for its name) |
 | `a` | allow the host of the selected denied request, or of the last denied one |
+| `h` | show the blocked hosts, once each with the number of requests: `Space` marks some, `a` allows them |
 | `l`, `p`, `t` | show the allowlist, packages or tool settings; `Esc` returns to the log |
 | `a`, `-`, `Space` | in these lists: add, remove, turn a setting on or off |
 | `d`, `m`, `?`, `q` | denied requests only, all messages, help, quit |
 
 - Every action asks first: `y` or `n`, or select the answer and press `Enter`. `Ctrl-C`
   quits at once. Instances keep running.
-- The agent chooses which hosts show up in the log, so check the name before you allow
+- The agent chooses which hosts show up as denied, so check the name before you allow
   one.
 - The mouse selects, answers and scrolls. Most terminals mark text while `Shift` is
   held. `mouse=no` in `~/.config/paddock/config` turns it off.

@@ -4,7 +4,7 @@
 //! State of the TUI and what the keys do. No I/O here: a key can result in an
 //! `Action`, which the main loop carries out.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::Duration;
 
 use ratatui::crossterm::event::{
@@ -23,6 +23,10 @@ use crate::validate::{check_package, normalize_domain};
 
 /// Requests kept of a proxy log.
 const MAX_LOG: usize = 2000;
+/// Blocked hosts kept of an instance, and how many can be allowed at once: the
+/// question has to fit on the screen.
+const MAX_BLOCKED: usize = 200;
+const MAX_ALLOW: usize = 10;
 const MAX_MESSAGES: usize = 500;
 /// Title of the question whether to create an instance.
 const CREATE: &str = "create";
@@ -42,16 +46,79 @@ pub struct Row {
     pub outdated: Vec<&'static str>,
 }
 
+impl Row {
+    fn domains(&self) -> Vec<String> {
+        self.allowlist.iter().map(|(_, d)| d.clone()).collect()
+    }
+}
+
+/// A host with denied requests.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Blocked {
+    pub host: String,
+    pub port: String,
+    connect: bool,
+    pub count: usize,
+    /// Time of the last request.
+    pub last: String,
+}
+
+impl Blocked {
+    fn new(a: &Access) -> Self {
+        Blocked {
+            host: a.host.to_ascii_lowercase(),
+            port: a.port.clone(),
+            connect: a.method == "CONNECT",
+            count: 0,
+            last: a.time.clone(),
+        }
+    }
+
+    /// Why no allowlist entry can let these requests through.
+    pub fn problem(&self) -> Option<String> {
+        if normalize_domain(&self.host).is_err() {
+            Some("is not a domain name, and only those can be allowed".into())
+        } else if self.port != if self.connect { "443" } else { "80" } {
+            Some(format!(
+                "was denied for its port {}; only HTTPS on 443 and HTTP on 80 can be allowed",
+                self.port
+            ))
+        } else {
+            None
+        }
+    }
+}
+
 /// The requests of an instance.
 #[derive(Default)]
 struct Log {
     entries: VecDeque<(u64, Access)>,
     next_entry: u64,
+    /// In the order they were first denied. Kept apart from the entries, where
+    /// many other requests push them out.
+    blocked: Vec<Blocked>,
     /// Denied requests that came since the instance was last selected.
     unseen: usize,
     /// Requests until this time, in seconds since the epoch, are not new:
     /// following a log begins with old ones.
     old_until: u64,
+}
+
+impl Log {
+    fn block(&mut self, a: &Access) {
+        let new = Blocked::new(a);
+        let same =
+            |b: &Blocked| (&b.host, &b.port, b.connect) == (&new.host, &new.port, new.connect);
+        let i = self.blocked.iter().position(same).unwrap_or_else(|| {
+            if self.blocked.len() == MAX_BLOCKED {
+                self.blocked.remove(0);
+            }
+            self.blocked.push(new);
+            self.blocked.len() - 1
+        });
+        self.blocked[i].count += 1;
+        self.blocked[i].last = a.time.clone();
+    }
 }
 
 pub struct Setting {
@@ -71,6 +138,8 @@ pub enum Focus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane {
     Log,
+    /// Hosts that were denied, once each.
+    Blocked,
     Allowlist,
     Packages,
     Settings,
@@ -165,6 +234,8 @@ pub struct App {
     pub pane: Pane,
     /// Selection in the pane, unless that is the log.
     pub pane_state: ListState,
+    /// Blocked hosts to allow together.
+    pub marked: BTreeSet<String>,
     pub table: TableState,
     pub list: ListState,
     /// None if it is turned off.
@@ -204,6 +275,7 @@ impl App {
             denied_only: false,
             pane: Pane::Log,
             pane_state: ListState::default(),
+            marked: BTreeSet::new(),
             table: TableState::default(),
             list: ListState::default(),
             mascot: None,
@@ -262,6 +334,7 @@ impl App {
     fn sync_pane(&mut self, by: isize) {
         let len = self.row().map_or(0, |r| match self.pane {
             Pane::Log => 0,
+            Pane::Blocked => self.blocked().len(),
             Pane::Allowlist => r.allowlist.len(),
             Pane::Packages => r.packages.len(),
             Pane::Settings => r.settings.len(),
@@ -274,6 +347,7 @@ impl App {
     fn show(&mut self, pane: Pane) {
         self.pane = if self.pane == pane { Pane::Log } else { pane };
         self.focus = if self.pane == Pane::Log { Focus::Instances } else { Focus::Lower };
+        self.marked.clear();
         self.pane_state = ListState::default();
         self.sync_pane(0);
     }
@@ -303,6 +377,7 @@ impl App {
     /// The log of another instance is shown now.
     fn show_log(&mut self) {
         self.cursor = None;
+        self.marked.clear();
         self.mascot.iter_mut().for_each(Mascot::reset);
         if let Some(log) = self.selected.as_ref().and_then(|n| self.logs.get_mut(n)) {
             log.unseen = 0;
@@ -318,6 +393,7 @@ impl App {
             let last = log.entries.back().and_then(|(_, a)| epoch(&a.time));
             log.old_until = log.old_until.max(last.unwrap_or(0));
             log.entries.clear();
+            log.blocked.clear();
         }
         if self.selected.as_deref() == Some(name) {
             self.show_log();
@@ -336,11 +412,28 @@ impl App {
             log.unseen += usize::from(!selected);
             self.ring = true;
         }
+        if a.denied {
+            log.block(&a);
+        }
         if log.entries.len() == MAX_LOG {
             log.entries.pop_front();
         }
         log.entries.push_back((log.next_entry, a));
         log.next_entry += 1;
+        if selected && self.pane == Pane::Blocked {
+            self.sync_pane(0);
+        }
+    }
+
+    /// Hosts the selected instance was denied, without those that are allowed
+    /// by now.
+    pub fn blocked(&self) -> Vec<&Blocked> {
+        let (Some(row), Some(log)) = (self.row(), self.log()) else {
+            return Vec::new();
+        };
+        let allowed = row.domains();
+        let still = |b: &&Blocked| b.problem().is_some() || covering(&allowed, &b.host).is_none();
+        log.blocked.iter().filter(still).collect()
     }
 
     /// Denied requests of an instance that came since it was last selected.
@@ -478,12 +571,14 @@ impl App {
             KeyCode::End if self.focus == Focus::Lower && self.pane == Pane::Log => self.cursor = None,
             KeyCode::End => self.move_by(isize::MAX),
             KeyCode::Char('d') if self.pane == Pane::Log => self.denied_only = !self.denied_only,
+            KeyCode::Char('h') => self.show(Pane::Blocked),
             KeyCode::Char('l') => self.show(Pane::Allowlist),
             KeyCode::Char('p') => self.show(Pane::Packages),
             KeyCode::Char('t') => self.show(Pane::Settings),
             KeyCode::Esc => self.show(Pane::Log),
             KeyCode::Char('a') => match self.pane {
                 Pane::Log => self.ask_allow(),
+                Pane::Blocked => self.ask_allow_blocked(),
                 Pane::Allowlist | Pane::Packages => {
                     let (typed, error) = Default::default();
                     let pane = self.pane;
@@ -495,8 +590,9 @@ impl App {
             KeyCode::Char('-') | KeyCode::Delete => match self.pane {
                 Pane::Allowlist => self.remove_domain(),
                 Pane::Packages => self.remove_package(),
-                Pane::Log | Pane::Settings => {}
+                Pane::Log | Pane::Blocked | Pane::Settings => {}
             },
+            KeyCode::Char(' ') if self.pane == Pane::Blocked => self.mark(),
             KeyCode::Char(' ') if self.pane == Pane::Settings => self.toggle_setting(),
             KeyCode::Enter => self.ask_about("attach", "Run the tool in", "", &[]),
             KeyCode::Char('Y') => self.ask_yolo(),
@@ -784,44 +880,91 @@ impl App {
         let (Some((n, a)), Some(row)) = (entry, self.row()) else {
             return self.message("no denied request to allow");
         };
-        let (n, host) = (*n, a.host.clone());
-        let problem = if !a.denied {
-            Some("was not denied".to_string())
-        } else if normalize_domain(&host).is_err() {
-            Some("is not a domain name, and only those can be allowed".into())
-        } else if a.port != if a.method == "CONNECT" { "443" } else { "80" } {
-            Some(format!(
-                "was denied for its port {}; only HTTPS on 443 and HTTP on 80 can be allowed",
-                a.port
-            ))
-        } else {
-            let allowed: Vec<String> = row.allowlist.iter().map(|(_, d)| d.clone()).collect();
-            covering(&allowed, &host.to_ascii_lowercase()).map(|by| {
-                format!("is already allowed by {by}; it may have been denied before that, or because it resolves to a private address")
+        let (n, denied, b) = (*n, a.denied, Blocked::new(a));
+        let problem = if denied {
+            b.problem().or_else(|| {
+                covering(&row.domains(), &b.host).map(|by| {
+                    format!("is already allowed by {by}; it may have been denied before that, or because it resolves to a private address")
+                })
             })
+        } else {
+            Some("was not denied".into())
         };
-        let instance = row.summary.name.clone();
         self.cursor = Some(n);
         match problem {
-            Some(p) => self.message(format!("{host} {p}")),
-            None => {
-                let host = host.to_ascii_lowercase();
-                let choice = |key, what: &str, domain: String| {
-                    let args = ["domains", &instance, "add", &domain].map(String::from);
-                    (key, format!("yes, {domain}{what}"), Action::Run(args.into()))
-                };
-                self.dialog = Some(Dialog::Ask(Question::new(
-                    "allow a domain",
-                    format!(
-                        "Let '{instance}' reach {host}? The agent can then also send data to it."
-                    ),
-                    vec![
-                        choice('y', "", host.clone()),
-                        choice('w', " (with all subdomains)", format!(".{host}")),
-                    ],
-                )));
-            }
+            Some(p) => self.message(format!("{} {p}", b.host)),
+            None => self.ask_allow_hosts(&[b.host]),
         }
+    }
+
+    fn mark(&mut self) {
+        let i = self.pane_state.selected();
+        let Some(b) = i.and_then(|i| self.blocked().get(i).cloned().cloned()) else {
+            return;
+        };
+        if let Some(p) = b.problem() {
+            return self.message(format!("{} {p}", b.host));
+        }
+        if !self.marked.remove(&b.host) {
+            self.marked.insert(b.host);
+        }
+        self.sync_pane(1);
+    }
+
+    /// Asks whether to allow the marked hosts, or else the selected one.
+    fn ask_allow_blocked(&mut self) {
+        let blocked = self.blocked();
+        let selected = self.pane_state.selected().and_then(|i| blocked.get(i));
+        // A mark stays when its host is no longer blocked.
+        let marked = |b: &&&Blocked| self.marked.contains(&b.host) && b.problem().is_none();
+        let mut hosts: Vec<String> =
+            blocked.iter().filter(marked).map(|b| b.host.clone()).collect();
+        // A host can be there twice, for HTTP and HTTPS.
+        hosts.sort();
+        hosts.dedup();
+        if hosts.is_empty() {
+            let Some(b) = selected else {
+                return self.message("no blocked host to allow");
+            };
+            if let Some(p) = b.problem() {
+                let m = format!("{} {p}", b.host);
+                return self.message(m);
+            }
+            hosts.push(b.host.clone());
+        }
+        if hosts.len() > MAX_ALLOW {
+            return self.message(format!("allow at most {MAX_ALLOW} hosts at once"));
+        }
+        self.ask_allow_hosts(&hosts);
+    }
+
+    fn ask_allow_hosts(&mut self, hosts: &[String]) {
+        let Some(instance) = self.name() else {
+            return;
+        };
+        let choice = |key, what: String, domains: &[String]| {
+            let mut args = vec!["domains".to_string(), instance.clone(), "add".into()];
+            args.extend_from_slice(domains);
+            (key, format!("yes, {what}"), Action::Run(args))
+        };
+        let (title, choices) = match hosts {
+            [host] => {
+                let all = format!(".{host}");
+                let what = format!("{all} (with all subdomains)");
+                (
+                    "allow a domain",
+                    vec![choice('y', host.clone(), hosts), choice('w', what, &[all])],
+                )
+            }
+            _ => ("allow domains", vec![choice('y', format!("these {}", hosts.len()), hosts)]),
+        };
+        let sep = if hosts.len() == 1 { " " } else { "\n" };
+        let text = format!(
+            "Let '{instance}' reach{sep}{}? The agent can then also send data to {}.",
+            hosts.join("\n"),
+            if hosts.len() == 1 { "it" } else { "them" }
+        );
+        self.dialog = Some(Dialog::Ask(Question::new(title, text, choices)));
     }
 }
 
@@ -1067,6 +1210,48 @@ pub mod tests {
         a.busy = None;
         press(&mut a, "a");
         assert_eq!(press(&mut a, "^^\n"), run(&["domains", "api", "add", "new.example.com"]));
+    }
+
+    #[test]
+    fn blocked_hosts() {
+        let mut a = app();
+        press(&mut a, "h a");
+        assert_eq!(a.dialog, None);
+        for line in [
+            "CONNECT A.org 443 TCP_DENIED 403",
+            "CONNECT x.ok.org 443 TCP_DENIED 403",
+            "CONNECT b.org 443 TCP_DENIED 403",
+            "GET a.org 80 TCP_DENIED 403",
+            "CONNECT c.org 22 TCP_DENIED 403",
+            "CONNECT fine.org 443 TCP_TUNNEL 200",
+            "CONNECT a.org 443 TCP_DENIED 403",
+        ] {
+            a.add_access("api", access(line));
+        }
+        let shown: Vec<_> = a.blocked().iter().map(|b| (b.host.clone(), b.count)).collect();
+        let want = [("a.org", 2), ("b.org", 1), ("a.org", 1), ("c.org", 1)];
+        assert_eq!(shown, want.map(|(h, n)| (h.to_string(), n)));
+        // The selected one, as none is marked.
+        assert_eq!(press(&mut a, "va"), None);
+        assert_eq!(press(&mut a, "y"), run(&["domains", "api", "add", "b.org"]));
+        a.busy = None;
+        // Marks a.org, takes that back at its other entry, and marks two.
+        press(&mut a, "^ v v ");
+        assert!(a.messages.last().unwrap().contains("port 22"));
+        press(&mut a, "^^^  ");
+        assert_eq!(press(&mut a, "ay"), run(&["domains", "api", "add", "a.org", "b.org"]));
+        a.busy = None;
+        // Marks are gone with the instance they are for.
+        a.select(1);
+        a.select(0);
+        assert!(a.marked.is_empty());
+        for i in 0..MAX_BLOCKED {
+            a.add_access("api", access(&format!("CONNECT h{i}.org 443 TCP_DENIED 403")));
+        }
+        assert_eq!(a.blocked().len(), MAX_BLOCKED);
+        press(&mut a, &" ".repeat(MAX_ALLOW + 1));
+        press(&mut a, "a");
+        assert!(a.dialog.is_none() && a.messages.last().unwrap().contains("at most"));
     }
 
     #[test]
