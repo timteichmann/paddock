@@ -230,6 +230,9 @@ s_git() {
   mkdir -p "$g/refs/replace"; p check a; echo >"$g/refs/replace/x"; p check a; del "$g/refs/replace"
   echo >"$g/info/grafts"; echo /y >"$g/objects/info/alternates"; echo /z >"$g/commondir"
   mkdir -p "$g/modules/m"; echo >"$g/modules/m/config"; p check a; p stop a; p recreate a; p check a
+  # Its own directory is what paddock writes; start does so again if it is gone.
+  del "$g/commondir"; p recreate a; cat "$g/commondir"; del "$g/commondir"; p start a; cat "$g/commondir"; p stop a
+  del "$g/commondir"; ln -s config "$g/commondir"; p check a
   del "$g"/{info/grafts,commondir,modules,objects/info,refs}
   ln -s /x "$g/refs"; ln -s /y "$g/objects/info"; p check a
 }

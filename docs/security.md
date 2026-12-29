@@ -6,7 +6,7 @@ other tools on a workspace the agent can write to.
 ## Isolation
 
 - **Filesystem:** only the workspace is bind-mounted (`/workspace`), with
-  `.git/config`, `.git/hooks` and `.git/info` read-only (see [Git](#git)), and the tool's
+  `.git/config`, `.git/hooks`, `.git/info` and `.git/commondir` read-only (see [Git](#git)), and the tool's
   project settings read-only (see
   [Tool settings in the workspace](#tool-settings-in-the-workspace)). Home is a
   per-instance named volume, so one instance cannot plant hooks or settings in
@@ -83,9 +83,11 @@ instance. A `.git` file (worktree, submodule) is mounted read-only as a whole.
 
 - If the repository is created after the instance (`git init` or `git clone`
   inside it), run `paddock recreate <name>`; `start` and `stop` remind you.
-- `.git/commondir` makes git read config and hooks from another directory.
-  paddock cannot prevent the agent from creating it, so `start` and `stop`
-  warn when it exists.
+- `.git/commondir` makes git read config and hooks from another directory. So
+  that the agent cannot create it, paddock creates it with the content `.`,
+  which names `.git` itself and changes nothing for git, and mounts it
+  read-only. `start` and `stop` warn if it names another directory. It stays
+  after `paddock rm`; you can delete it then.
 - Changes you make to `.git/config` on the host (e.g. `git remote add`) are
   visible in the instance after `paddock recreate <name>`.
 - With `extensions.worktreeConfig` set, `.git/config.worktree` is mounted

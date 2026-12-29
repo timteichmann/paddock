@@ -318,9 +318,7 @@ else
   check_not "agent cannot move hooks aside" ax t3 mv /workspace/.git/hooks /workspace/.git/hooks-old
   check ".git/config unchanged on the host" test "$(sha256sum <"$WS3/.git/config")" = "$cfg_sum"
   check_not "no hooks on the host" test -e "$WS3/.git/hooks/pre-commit"
-  ax t3 touch /workspace/.git/commondir
-  check "stop warns about .git/commondir" bash -c "'$PADDOCK' stop t3 2>&1 | grep -q commondir"
-  rm -f "$WS3/.git/commondir"
+  check "stop does not warn about its own .git/commondir" bash -c "! '$PADDOCK' stop t3 2>&1 | grep -q commondir"
   check "stop does not warn about nested repositories yet" bash -c "! '$PADDOCK' stop t3 2>&1 | grep -q 'nested git'"
   pd start t3 >/dev/null 2>&1
   ax t3 git -C /workspace init -q sub >/dev/null 2>&1
@@ -333,6 +331,8 @@ else
   pd start t3 >/dev/null 2>&1
   check_not "agent cannot write .git/info/exclude" ax t3 sh -c 'echo f >> /workspace/.git/info/exclude'
   check_not "agent cannot create .git/info/grafts" ax t3 touch /workspace/.git/info/grafts
+  check_not "agent cannot write .git/commondir" ax t3 sh -c 'echo evil > /workspace/.git/commondir'
+  check_not "agent cannot replace .git/commondir" ax t3 sh -c 'echo evil > /tmp/c && mv -f /tmp/c /workspace/.git/commondir'
   check_not "agent cannot move .git/info aside" ax t3 mv /workspace/.git/info /workspace/.git/info-old
   check "agent can still gc, without errors" bash -c "test -z \"\$(podman exec pd-t3-agent git -C /workspace gc -q 2>&1)\""
   check "check finds nothing in a clean repository" pd check t3
