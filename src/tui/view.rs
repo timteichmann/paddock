@@ -23,7 +23,7 @@ Up/Down j/k  select; also PgUp, PgDn, Home, End
 Enter  attach: run the tool in the instance
 Y  attach with --yolo: the tool does not ask
 b  shell     c  check the workspace before using git on the host
-s  start     x  stop       r  recreate
+s  start     x  stop       r  recreate     R  recreate all in need
 n  new       D  remove the instance, with its login
 h  blocked hosts, once each: Space marks, a allows them
 l p t i      allowlist, packages, settings, details; Esc for the log

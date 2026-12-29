@@ -809,6 +809,7 @@ impl App {
                 );
                 self.ask_about("recreate", "Recreate the containers of", &note, &[]);
             }
+            KeyCode::Char('R') => self.ask_recreate_outdated(),
             KeyCode::Char('D') => {
                 self.dialog = self.name().map(|name| Dialog::Remove { name, typed: String::new() });
             }
@@ -839,6 +840,22 @@ impl App {
             _ => Action::Run(command_line),
         };
         self.ask(command, text, command, action);
+    }
+
+    /// Asks whether to recreate every instance that needs it.
+    fn ask_recreate_outdated(&mut self) {
+        let rows: Vec<&Row> = self.rows.iter().filter(|r| !r.outdated.is_empty()).collect();
+        if rows.is_empty() {
+            return self.message("no instance needs to be recreated");
+        }
+        let names: Vec<String> = rows.iter().map(|r| r.summary.name.clone()).collect();
+        let text = format!(
+            "Recreate the containers of {}? This stops them. {} Workspaces and home volumes with the logins are kept.",
+            names.join(", "),
+            ends(rows.iter().map(|r| r.sessions).sum())
+        );
+        let args = [vec!["recreate".to_string()], names].concat();
+        self.ask("recreate", text, "recreate them", Action::Run(args));
     }
 
     fn ask_yolo(&mut self) {
@@ -1601,6 +1618,19 @@ pub mod tests {
         a.select_next = Some("db".into());
         a.set_rows(rows());
         assert_eq!((names(&a).as_str(), a.name().unwrap().as_str()), ("api db web", "db"));
+    }
+
+    #[test]
+    fn recreate_the_outdated() {
+        let mut a = app();
+        press(&mut a, "R");
+        assert_eq!(a.dialog, None);
+        for r in &mut a.rows {
+            (r.outdated, r.sessions) = (vec!["version"], 1);
+        }
+        press(&mut a, "R");
+        assert!(matches!(&a.dialog, Some(Dialog::Ask(q)) if q.text.contains("the 2 open")));
+        assert_eq!(press(&mut a, "y"), run(&["recreate", "api", "web"]));
     }
 
     #[test]
