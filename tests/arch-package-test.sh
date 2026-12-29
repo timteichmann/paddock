@@ -34,15 +34,17 @@ fi
 # The archlinux image skips extracting docs (NoExtract); extract everything
 # so pacman -Qkk can check every file of the package.
 sed -i '/^NoExtract/d' /etc/pacman.conf
-check "base-devel, git and namcap" pacman -Syu --noconfirm --needed base-devel git namcap
+check "base-devel, git, rust and namcap" pacman -Syu --noconfirm --needed base-devel git namcap rust
 check "create users $B and $U" bash -c "useradd -m $B && useradd -m $U"
 
 REPO=/home/$B/paddock
 cp -a "$SRC" "$REPO"
+rm -rf "${REPO:?}/target"
 chown -R "$B:$B" "/home/$B"
 BUILD=$REPO/packaging/arch
-version=$("$SRC/paddock" version | awk '{print $2}')
-built() { find "$BUILD" -maxdepth 1 -name 'paddock-*-any.pkg.tar.zst' -newer "$1" | head -n1; }
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$SRC/Cargo.toml" | head -n1)
+arch=$(uname -m)
+built() { find "$BUILD" -maxdepth 1 -name "paddock-*-$arch.pkg.tar.zst" -newer "$1" | head -n1; }
 touch /tmp/t0
 
 section "PKGBUILD"
@@ -56,7 +58,7 @@ pkgfile=$(built /tmp/t0)
 check "package built" test -n "$pkgfile"
 pkgfile=${pkgfile:-none}
 rev=$(as "$B" "git -C $REPO rev-parse --short=7 HEAD")
-check "version is $version.r<n>.g$rev" out_has "$(basename "$pkgfile")" "^paddock-${version//-/_}\\.r[0-9]+\\.g$rev-1-any"
+check "version is $version.r<n>.g$rev" out_has "$(basename "$pkgfile")" "^paddock-${version//-/_}\\.r[0-9]+\\.g$rev-1-$arch"
 out=$(namcap "$pkgfile" 2>&1)
 check_not "namcap package: no errors" out_has "$out" ' E: '
 [[ -n $out ]] && printf '    %s\n' "$out"

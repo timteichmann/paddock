@@ -8,11 +8,17 @@
 #   tests/distro.sh ubuntu debian arch fedora
 #   tests/distro.sh arch-pkg        build, install and remove the Arch package
 #
+# Build paddock first, linked statically so that it runs on every distro:
+#   cargo build --release --target x86_64-unknown-linux-musl
+# (arch-pkg builds its own.)
+#
 # Distros: ubuntu (24.04), debian (13), arch, fedora; arch-pkg runs
 # tests/arch-package-test.sh instead of the install test. Works with podman or
 # docker, as root or rootless; no paddock instances are created.
 #
 # Environment overrides:
+#   PADDOCK_BIN       program to test, a path in the checkout (default: the
+#                     static build, else target/release/paddock)
 #   PD_ENGINE         container engine (default: podman, else docker)
 #   PD_ENGINE_ARGS    extra 'run' arguments, e.g. --network=host
 #   PD_TEST_CA        CA certificate to trust in the container (TLS-intercepting proxy)
@@ -36,7 +42,13 @@ image() {
 }
 
 (($#)) || set -- ubuntu arch
-declare -a args=(--rm -v "$REPO:/src:ro" -e SRC=/src)
+if [[ -z ${PADDOCK_BIN-} ]]; then
+  PADDOCK_BIN=target/release/paddock
+  for b in "$REPO"/target/*-linux-musl/release/paddock; do
+    [[ ! -x $b ]] || PADDOCK_BIN=${b#"$REPO/"}
+  done
+fi
+declare -a args=(--rm -e "PADDOCK_BIN=/src/$PADDOCK_BIN" -v "$REPO:/src:ro" -e SRC=/src)
 for v in HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy; do
   [[ -n ${!v-} ]] && args+=(-e "$v")
 done

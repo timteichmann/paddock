@@ -14,6 +14,8 @@
 set -uo pipefail
 
 SRC=${SRC:-/src}
+BIN=${PADDOCK_BIN:-$SRC/target/release/paddock}
+export PADDOCK_BIN=$BIN
 U=pdinst
 PASS=0 FAIL=0
 declare -a FAILED=()
@@ -24,7 +26,7 @@ section() { printf '\n== %s\n' "$*"; }
 check() { local d=$1; shift; if "$@" >/dev/null 2>&1; then pass "$d"; else fail "$d"; fi; }
 check_not() { local d=$1; shift; if "$@" >/dev/null 2>&1; then fail "$d"; else pass "$d"; fi; }
 # Run a command as the test user with a login-like environment.
-as_user() { runuser -u "$U" -- env -i HOME="/home/$U" USER="$U" PATH="/home/$U/.local/bin:/usr/local/bin:/usr/bin:/bin" bash -c "$1"; }
+as_user() { runuser -u "$U" -- env -i HOME="/home/$U" USER="$U" PADDOCK_BIN="$BIN" PATH="/home/$U/.local/bin:/usr/local/bin:/usr/bin:/bin" bash -c "$1"; }
 out_has() { grep -qE -- "$2" <<<"$1"; }
 
 # shellcheck disable=SC1091
@@ -73,7 +75,8 @@ check "base packages ($ID)" pkg_install base
 check "create user $U" useradd -m -s /bin/bash "$U"
 
 section "doctor without podman"
-out=$(as_user "$SRC/paddock doctor" 2>&1); rc=$?
+check "$BIN built" test -x "$BIN"
+out=$(as_user "$BIN doctor" 2>&1); rc=$?
 check "doctor fails" test "$rc" -ne 0
 check "doctor reports podman missing" out_has "$out" 'FAIL +podman not found'
 check "doctor points to the Podman install docs" out_has "$out" 'podman\.io/docs/installation'
@@ -143,7 +146,7 @@ check "install.sh --uninstall --purge --force" as_user "$SRC/install.sh --uninst
 check_not "config dir removed" test -e "/home/$U/.config/paddock"
 check_not "script removed" test -e "/home/$U/.local/bin/paddock"
 check "paddock purge: nothing left to purge" \
-  out_has "$(as_user "$SRC/paddock purge --force" 2>&1)" 'nothing to purge'
+  out_has "$(as_user "$BIN purge --force" 2>&1)" 'nothing to purge'
 
 section "system install (/usr/local, as root)"
 check "install.sh as root" "$SRC/install.sh"
