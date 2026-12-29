@@ -10,7 +10,7 @@
 set -uo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-PADDOCK=${PADDOCK:-$HERE/../paddock}
+PADDOCK=${PADDOCK:-$HERE/../target/release/paddock}
 PASS=0 FAIL=0
 
 T=$(mktemp -d)

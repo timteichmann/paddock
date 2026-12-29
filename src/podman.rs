@@ -1,0 +1,121 @@
+// Copyright (C) 2026 Tim Teichmann
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Running the podman command line tool.
+
+use std::ffi::OsStr;
+use std::os::unix::process::ExitStatusExt;
+use std::process::{Command, ExitStatus, Stdio};
+
+use crate::signals;
+use crate::ui::{Fail, Res};
+
+/// Label on every podman object of an instance; the value is its name.
+pub const LABEL: &str = "paddock.instance";
+
+pub fn command<S: AsRef<OsStr>>(args: &[S]) -> Command {
+    let mut c = Command::new("podman");
+    c.args(args).stdin(Stdio::null());
+    c
+}
+
+/// Exit status as the shell reports it.
+pub fn exit_code(s: ExitStatus) -> i32 {
+    s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0))
+}
+
+/// Runs `c` and fails with its exit status if it fails.
+pub fn check(c: &mut Command) -> Res<()> {
+    let s = c
+        .status()
+        .map_err(|e| Fail::new(format!("cannot run {}: {e}", c.get_program().to_string_lossy())))?;
+    signals::check()?;
+    if s.success() { Ok(()) } else { Err(Fail::silent(exit_code(s))) }
+}
+
+/// Runs podman without its stdout (names and IDs).
+pub fn run<S: AsRef<OsStr>>(args: &[S]) -> Res<()> {
+    check(command(args).stdout(Stdio::null()))
+}
+
+/// Runs podman with its output, e.g. of a build.
+pub fn run_loud<S: AsRef<OsStr>>(args: &[S]) -> Res<()> {
+    check(&mut command(args))
+}
+
+/// Runs podman without any output; true if it succeeds.
+pub fn succeeds<S: AsRef<OsStr>>(args: &[S]) -> bool {
+    command(args).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
+/// podman's stdout, or None if it fails. Its errors are not shown.
+pub fn capture<S: AsRef<OsStr>>(args: &[S]) -> Option<String> {
+    let o = command(args).stderr(Stdio::null()).output().ok()?;
+    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+/// Lines of podman's stdout, none if it fails.
+pub fn lines<S: AsRef<OsStr>>(args: &[S]) -> Vec<String> {
+    let text = capture(args).unwrap_or_default();
+    text.lines().filter(|l| !l.is_empty()).map(Into::into).collect()
+}
+
+/// stdout and stderr together, and whether podman succeeded.
+pub fn capture_all<S: AsRef<OsStr>>(args: &[S]) -> (bool, String) {
+    match command(args).output() {
+        Ok(o) => {
+            (o.status.success(), String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into())
+        }
+        Err(e) => (false, e.to_string()),
+    }
+}
+
+/// `podman <kind> exists <name>`
+pub fn exists(kind: &str, name: &str) -> bool {
+    succeeds(&[kind, "exists", name])
+}
+
+pub fn container_state(name: &str) -> String {
+    capture(&["container", "inspect", "--format", "{{.State.Status}}", name])
+        .map_or("missing".into(), |s| s.trim().into())
+}
+
+pub fn is_running(name: &str) -> bool {
+    container_state(name) == "running"
+}
+
+pub fn image_id(image: &str) -> Option<String> {
+    capture(&["image", "inspect", "--format", "{{.Id}}", image]).map(|s| s.trim().into())
+}
+
+/// Label of a container or image, empty if unset. Read from the JSON, since
+/// template indexing into labels differs between podman versions.
+pub fn object_label(object: &str, label: &str) -> String {
+    let json = capture(&["inspect", object]).unwrap_or_default();
+    label_in_json(&json, label).unwrap_or_default()
+}
+
+fn label_in_json(json: &str, label: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let o = v.get(0)?;
+    [o.get("Config").and_then(|c| c.get("Labels")), o.get("Labels")]
+        .into_iter()
+        .flatten()
+        .find_map(|l| l.get(label)?.as_str())
+        .map(Into::into)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::label_in_json;
+
+    #[test]
+    fn labels() {
+        let c = r#"[{"Id":"x","Config":{"Env":["paddock.a=no"],"Labels":{"paddock.a":"1,2"}}}]"#;
+        assert_eq!(label_in_json(c, "paddock.a").as_deref(), Some("1,2"));
+        assert_eq!(label_in_json(c, "paddock.b"), None);
+        let i = r#"[{"Labels":{"paddock.a":"3"},"Config":{"Labels":null}}]"#;
+        assert_eq!(label_in_json(i, "paddock.a").as_deref(), Some("3"));
+        assert_eq!(label_in_json("", "paddock.a"), None);
+    }
+}

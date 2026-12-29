@@ -2,13 +2,16 @@
 # Copyright (C) 2026 Tim Teichmann
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# Install or uninstall paddock (the script plus its data directory).
+# Install or uninstall paddock (the program plus its data directory).
 #
 #   ./install.sh                     as a user: ~/.local, as root: /usr/local
 #   ./install.sh --prefix /usr       any prefix (<prefix>/bin, <prefix>/share/paddock)
 #   DESTDIR=pkg ./install.sh --prefix /usr     staged install for packagers
 #   ./install.sh --uninstall [--prefix DIR]
 #   ./install.sh --uninstall --purge [--force]   also `paddock purge` first
+#
+# Builds paddock with cargo first, except as root: run `cargo build --release`
+# as your user before. PADDOCK_BIN=FILE installs that program instead.
 #
 # Without --purge, never touches ~/.config/paddock (your instances, overrides
 # and config) or any Podman images, containers or volumes.
@@ -22,7 +25,7 @@ prefix="" uninstall=0 purge=0 force=0
 die() { printf 'install.sh: error: %s\n' "$*" >&2; exit 1; }
 say() { printf 'install.sh: %s\n' "$*"; }
 
-usage() { sed -n '5,14s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; }
+usage() { sed -n '5,17s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; }
 
 while (($#)); do
   case $1 in
@@ -51,6 +54,23 @@ doc=$DESTDIR$prefix/share/doc/paddock
 # demand, including ~/.local/share (XDG_DATA_HOME) for user installs.
 comp=$DESTDIR$prefix/share/bash-completion/completions/paddock
 
+# Sets `built` to the program to install, building it if possible.
+built=""
+find_built() {
+  if [[ -n ${PADDOCK_BIN-} ]]; then
+    built=$PADDOCK_BIN
+  else
+    built=${CARGO_TARGET_DIR:-$SRC/target}/release/paddock
+    # Not as root: it would run the build with root's rights and leave files
+    # of root in the checkout.
+    if ((EUID != 0)) && command -v cargo >/dev/null; then
+      (cd "$SRC" && cargo build --release --locked) || die "cargo build failed"
+    fi
+  fi
+  [[ -f $built && -x $built ]] \
+    || die "$built not found; install Rust and run 'cargo build --release' as your user, or set PADDOCK_BIN"
+}
+
 # --------------------------------------------------------------- uninstall --
 if ((uninstall)); then
   if ((purge)); then
@@ -58,13 +78,13 @@ if ((uninstall)); then
     # would only clean up root's.
     ((EUID != 0)) || die "--purge removes your user's instances, images and config; run it as that user, not root"
     [[ -z $DESTDIR ]] || die "--purge does not go with DESTDIR"
-    p=$bin; [[ -x $p ]] || p=$SRC/paddock
+    p=$bin; [[ -x $p ]] || { find_built; p=$built; }
     args=(); ((force)) && args=(--force)
     "$p" purge "${args[@]}" || die "paddock purge failed; nothing uninstalled"
   fi
   removed=0
   if [[ -f $bin ]]; then
-    grep -q '^# paddock - isolated coding-agent instances' "$bin" \
+    grep -qaF 'isolated coding-agent instances on rootless Podman' "$bin" \
       || die "$bin is not paddock; not removing it"
     rm -f "$bin"; say "removed $bin"; removed=1
   fi
@@ -84,11 +104,12 @@ if ((uninstall)); then
 fi
 
 # ----------------------------------------------------------------- install --
-[[ -f $SRC/paddock && -f $SRC/share/config && -d $SRC/share/tools ]] \
-  || die "run install.sh from a paddock checkout ($SRC has no paddock or share/)"
+[[ -f $SRC/share/config && -d $SRC/share/tools ]] \
+  || die "run install.sh from a paddock checkout ($SRC has no share/)"
+find_built
 
 install -d -m 0755 "$(dirname "$bin")" "$doc" "$(dirname "$comp")"
-install -m 0755 "$SRC/paddock" "$bin"
+install -m 0755 "$built" "$bin"
 install -m 0644 "$SRC/completions/paddock.bash" "$comp"
 
 # Replace the data dir wholesale so files dropped upstream do not linger.

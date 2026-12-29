@@ -25,7 +25,8 @@ Any Linux distribution with:
   your distribution's package manager, see Podman's
   [installation guide](https://podman.io/docs/installation)
 - `newuidmap`/`newgidmap` and subuid/subgid entries for your user
-- bash ≥ 4.4, curl and flock (util-linux)
+- curl (for `paddock build`), GNU coreutils and findutils
+- to build paddock: Rust ≥ 1.89 with cargo
 - for the resource limits: cgroup v2 with the memory, cpu and pids controllers
   delegated to your user (the systemd default on current distributions)
 
@@ -65,17 +66,19 @@ with current packages. Run `paddock recreate <name>` afterwards.
 
 ## Install
 
-paddock is the `paddock` script plus its data directory `share/` (defaults and
-tool definitions). From a checkout:
+paddock is one program, written in Rust, plus its data directory `share/`
+(defaults and tool definitions). From a checkout:
 
 ```bash
 ./install.sh                       # as a user: ~/.local/bin/paddock + ~/.local/share/paddock
-sudo ./install.sh                  # system-wide: /usr/local
+cargo build --release && sudo ./install.sh   # system-wide: /usr/local
 ./install.sh --prefix /opt/paddock # any prefix: <prefix>/bin, <prefix>/share/paddock
 ```
 
-`install.sh` only copies files; it never installs packages or touches your
-config. As a user it runs `paddock doctor` at the end. Running it again
+As a user, `install.sh` runs `cargo build --release`, which downloads the
+dependencies pinned in `Cargo.lock`, and copies files. As root it does not build,
+only install what you built. `PADDOCK_BIN=FILE` installs that program instead.
+It never installs packages or touches your config. As a user it runs `paddock doctor` at the end. Running it again
 updates the installation, and `./install.sh --uninstall [--prefix DIR]`
 removes it. Your config, instances and Podman images are kept. To remove those
 as well, run `./install.sh --uninstall --purge`, which runs `paddock purge` first.
@@ -90,16 +93,16 @@ and allowlisted domains for `domains <name> rm`) to
 
 ### Arch Linux package
 
-`packaging/arch/PKGBUILD` packages the checkout it sits in. It downloads
-nothing and needs no release tag, and it pulls in Podman, netavark and curl:
+`packaging/arch/PKGBUILD` packages the checkout it sits in. It needs
+no release tag, builds with cargo, and pulls in Podman, netavark and curl:
 
 ```bash
 git clone https://github.com/timteichmann/paddock && cd paddock/packaging/arch
 makepkg -si
 ```
 
-To upgrade, run `git pull` and `makepkg -si` again. The version is the script
-version plus the commit, e.g. `0.1.0.r3.gbaed21f`, so each pulled commit is an
+To upgrade, run `git pull` and `makepkg -si` again. The version is that of
+`Cargo.toml` plus the commit, e.g. `0.1.0.r3.gbaed21f`, so each pulled commit is an
 upgrade for pacman. Uncommitted changes in the checkout are packaged too.
 
 `sudo pacman -R paddock` removes the package. pacman never touches home
@@ -108,10 +111,10 @@ run `paddock purge` as your user first. pacman reminds you on install, and
 after removal it prints the manual clean-up commands.
 
 paddock looks for the data directory in `$PADDOCK_DATA_DIR`, then `share/` next
-to the (symlink-resolved) script, then `<prefix>/share/paddock` for a script in
-`<prefix>/bin`, then `~/.local/share/paddock`, `/usr/local/share/paddock` and
-`/usr/share/paddock`. Running `./paddock` from a checkout uses the checkout's
-`share/`.
+to the (symlink-resolved) program, then `<prefix>/share/paddock` for a program in
+`<prefix>/bin`, then `share/` of the checkout for `target/release/paddock`, then `~/.local/share/paddock`, `/usr/local/share/paddock` and
+`/usr/share/paddock`. Running `target/release/paddock` from a checkout uses the
+checkout's `share/`.
 
 ## Quick start
 
@@ -333,7 +336,7 @@ ignored with a warning.
 - `/`, `$HOME` or a parent of `$HOME`
 - a hidden directory of `$HOME` (`~/.config`, `~/.local`, `~/.ssh`, ...)
 - the paddock config dir, the data dir or the directory of the `paddock`
-  script (e.g. a checkout you run `./paddock` from)
+  program (e.g. a checkout you run `target/release/paddock` from)
 - `$XDG_CONFIG_HOME`, `$XDG_DATA_HOME`, `$XDG_RUNTIME_DIR` and Podman's storage
 - another instance's workspace (two instances may share the same
   workspace; on SELinux hosts this needs `relabel=z`)
@@ -495,7 +498,10 @@ Code `.claude/` and `.mcp.json`.
 ## Tests
 
 ```bash
-shellcheck paddock install.sh completions/paddock.bash tests/*.sh
+cargo fmt --check && cargo clippy --all-targets && cargo test
+shellcheck install.sh completions/paddock.bash tests/*.sh tests/podman-stub
+cargo build --release        # the scripts below test target/release/paddock
+tests/compare.sh             # same behaviour as the Bash version, in seconds
 tests/unit.sh                # paddock's own logic against a stub podman, in seconds
 tests/distro.sh              # install tests in fresh ubuntu and arch containers
 tests/distro.sh arch-pkg     # build, namcap, install and remove the Arch package
@@ -505,6 +511,10 @@ tests/acceptance.sh          # full suite on this host, after `paddock build cla
 GitHub Actions (`.github/workflows/ci.yml`) runs all but the acceptance tests on
 pushes to `main` and pull requests; start the workflow by hand with `acceptance`
 checked to run those too.
+
+paddock was a Bash script before; `tests/reference/paddock` is its last version.
+`tests/compare.sh` runs both against `tests/podman-stub`, which only keeps state,
+and compares output, exit statuses, podman commands and the files written.
 
 `tests/distro.sh [ubuntu] [debian] [arch] [fedora]` runs `tests/install-test.sh`
 in a fresh container per distro (podman or docker). It installs the host
