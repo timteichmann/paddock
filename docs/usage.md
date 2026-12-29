@@ -48,6 +48,7 @@ lower one follows the proxy log of the selected instance.
   one.
 - The mouse selects, answers and scrolls. Most terminals mark text while `Shift` is
   held. `mouse=no` in `~/.config/paddock/config` turns it off.
+- `DENIED` counts the denied requests of an instance since you last selected it.
 - `SIZE` is the image, what the containers wrote and the home volume, counted once a
   minute. Instances of the same tool version share their image.
 - `RECREATE` names what changed since the containers were created: packages, settings

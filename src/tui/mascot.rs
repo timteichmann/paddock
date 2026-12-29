@@ -230,7 +230,7 @@ fn pixels(pose: Pose) -> [[u8; W]; H] {
 }
 
 /// Seconds since the epoch of a time like 2026-01-31T10:00:00+0100.
-fn epoch(time: &str) -> Option<u64> {
+pub fn epoch(time: &str) -> Option<u64> {
     let n = |from: usize, to: usize| time.get(from..to)?.parse::<i64>().ok();
     let (year, month, day) = (n(0, 4)?, n(5, 7)?, n(8, 10)?);
     // Days of the years and months before, with years that begin in March.

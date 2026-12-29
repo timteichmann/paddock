@@ -24,9 +24,9 @@ pub enum Event {
     Instances(Vec<Row>, Vec<Tool>),
     /// Bytes each instance takes on disk.
     Sizes(HashMap<String, u64>),
-    /// A request in the log of follower number .0.
-    Log(u64, Access),
-    LogEnded(u64),
+    /// A request in the log of an instance, from follower number .1.
+    Log(String, u64, Access),
+    LogEnded(String, u64),
     /// A line printed by the running command.
     Output(String),
     /// The running command ended; true if it succeeded.
@@ -111,27 +111,29 @@ pub fn poll(ctx: Arc<Ctx>, tx: &Sender<Event>) -> [Sender<()>; 2] {
     ]
 }
 
-/// Follows the log of a proxy container until dropped.
+/// Follows the proxy log of an instance until dropped.
 pub struct Follower {
     child: Child,
 }
 
 impl Follower {
-    pub fn new(container: &str, id: u64, tx: Sender<Event>) -> Res<Self> {
+    pub fn new(name: &str, id: u64, tx: Sender<Event>) -> Res<Self> {
         // stdout and stderr share a pipe, so that lines stay in order.
         let (reader, writer) = std::io::pipe()?;
-        let mut cmd = podman::command(&["logs", "--follow", "--tail", "1000", container]);
+        let mut cmd =
+            podman::command(&["logs", "--follow", "--tail", "1000", &format!("pd-{name}-proxy")]);
         cmd.stdout(writer.try_clone()?).stderr(writer);
         let child = cmd.spawn().context(|| "cannot run podman".into())?;
+        let name = name.to_string();
         thread::spawn(move || {
             for line in BufReader::new(reader).split(b'\n').map_while(Result::ok) {
                 if let Some(a) = Access::parse(&line)
-                    && tx.send(Event::Log(id, a)).is_err()
+                    && tx.send(Event::Log(name.clone(), id, a)).is_err()
                 {
                     return;
                 }
             }
-            let _ = tx.send(Event::LogEnded(id));
+            let _ = tx.send(Event::LogEnded(name, id));
         });
         Ok(Follower { child })
     }

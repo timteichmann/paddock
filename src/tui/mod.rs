@@ -13,6 +13,7 @@ mod mascot;
 mod view;
 mod worker;
 
+use std::collections::HashMap;
 use std::io::{IsTerminal, stdin, stdout};
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
@@ -33,42 +34,54 @@ use form::Place;
 use mascot::Mascot;
 use worker::{Event, Follower};
 
-/// The log that is shown.
-#[derive(Default)]
+/// A proxy log that is followed.
 struct Log {
-    /// Counts the followers, to tell late events of an earlier one.
+    /// Tells late events of an earlier follower.
     id: u64,
-    /// Instance and state of its proxy when the follower was started.
-    of: Option<(String, String)>,
-    follower: Option<Follower>,
+    /// State of the proxy when the follower was started.
+    state: String,
+    /// Runs until it is dropped.
+    _follower: Option<Follower>,
     ended: bool,
 }
 
-impl Log {
-    /// Follows the proxy of the selected instance. Starts again when that, or
-    /// the state of its proxy, changed.
+/// The logs of all instances, by name.
+#[derive(Default)]
+struct Logs {
+    last_id: u64,
+    followed: HashMap<String, Log>,
+}
+
+impl Logs {
+    /// Follows the proxy of each instance. Starts again when its state
+    /// changed, or when it still runs but its log ended: then it was
+    /// restarted meanwhile.
     fn update(&mut self, app: &mut App, tx: &Sender<Event>) {
-        let want = app.row().map(|r| (r.summary.name.clone(), r.proxy.clone()));
-        if want == self.of {
-            return;
-        }
-        *self = Log { id: self.id + 1, ..Log::default() };
-        app.clear_log();
-        if let Some((name, state)) = &want
-            && state != "missing"
-        {
-            match Follower::new(&format!("pd-{name}-proxy"), self.id, tx.clone()) {
-                Ok(f) => self.follower = Some(f),
-                Err(e) => app.message(format!("error: {}", e.msg.unwrap_or_default())),
+        let want: HashMap<String, String> =
+            app.rows.iter().map(|r| (r.summary.name.clone(), r.proxy.clone())).collect();
+        self.followed
+            .retain(|n, l| want.get(n) == Some(&l.state) && !(l.ended && l.state == "running"));
+        for (name, state) in want {
+            if self.followed.contains_key(&name) {
+                continue;
             }
+            app.clear_log(&name);
+            self.last_id += 1;
+            let mut follower = None;
+            if state != "missing" {
+                match Follower::new(&name, self.last_id, tx.clone()) {
+                    Ok(f) => follower = Some(f),
+                    Err(e) => app.message(format!("error: {}", e.msg.unwrap_or_default())),
+                }
+            }
+            self.followed
+                .insert(name, Log { id: self.last_id, state, _follower: follower, ended: false });
         }
-        self.of = want;
     }
 
-    /// Makes the next update start again.
-    fn reset(&mut self) {
-        self.follower = None;
-        self.of = None;
+    /// The log that follower `id` of an instance reads, if it is current.
+    fn current(&mut self, name: &str, id: u64) -> Option<&mut Log> {
+        self.followed.get_mut(name).filter(|l| l.id == id)
     }
 }
 
@@ -108,6 +121,7 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>, mouse: bool) -> Res<
     }
     let (tx, events) = channel();
     let mut app = App::new();
+    app.started = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
     if ctx.cfg("mascot") == "yes" {
         let truecolor =
             std::env::var("COLORTERM").is_ok_and(|c| matches!(c.as_str(), "truecolor" | "24bit"));
@@ -118,7 +132,7 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>, mouse: bool) -> Res<
         dir: std::env::current_dir().unwrap_or_default().display().to_string(),
     };
     let wake = worker::poll(ctx, &tx);
-    let mut log = Log::default();
+    let mut logs = Logs::default();
     let mut redraw = true;
     loop {
         signals::check()?;
@@ -128,15 +142,17 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>, mouse: bool) -> Res<
                 Event::Instances(rows, tools) => {
                     app.tools = tools;
                     app.set_rows(rows);
-                    // The proxy still runs, so it was restarted meanwhile.
-                    if log.ended && app.row().is_some_and(|r| r.proxy == "running") {
-                        log.reset();
-                    }
+                    logs.update(&mut app, &tx);
                 }
                 Event::Sizes(sizes) => app.sizes = sizes,
-                Event::Log(id, a) if id == log.id => app.add_access(a),
-                Event::LogEnded(id) if id == log.id => log.ended = true,
-                Event::Log(..) | Event::LogEnded(_) => {}
+                Event::Log(name, id, a) => {
+                    if logs.current(&name, id).is_some() {
+                        app.add_access(&name, a);
+                    }
+                }
+                Event::LogEnded(name, id) => {
+                    logs.current(&name, id).into_iter().for_each(|l| l.ended = true);
+                }
                 Event::Output(l) => app.message(l),
                 Event::Done(ok) => {
                     if app.finished(ok) {
@@ -146,7 +162,6 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>, mouse: bool) -> Res<
                 }
             }
         }
-        log.update(&mut app, &tx);
         redraw |= app.animate(SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default());
         if redraw {
             terminal.draw(|f| view::draw(f, &mut app))?;
@@ -165,7 +180,8 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>, mouse: bool) -> Res<
         match action {
             Some(Action::Quit) => return Ok(()),
             Some(Action::Session(args)) => {
-                log.reset();
+                // Followed again with the next list of instances.
+                logs.followed.clear();
                 if mouse {
                     capture_mouse(false)?;
                 }

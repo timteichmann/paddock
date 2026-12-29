@@ -14,7 +14,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::widgets::{ListState, TableState};
 
 use super::form::{Form, Outcome, Place, Tool};
-use super::mascot::{Mascot, Pose};
+use super::mascot::{Mascot, Pose, epoch};
 use crate::config::Summary;
 use crate::domains::covering;
 use crate::proxy::{Access, Source};
@@ -40,6 +40,18 @@ pub struct Row {
     pub yolo_args: String,
     /// What changed since the containers were created, for a recreate.
     pub outdated: Vec<&'static str>,
+}
+
+/// The requests of an instance.
+#[derive(Default)]
+struct Log {
+    entries: VecDeque<(u64, Access)>,
+    next_entry: u64,
+    /// Denied requests that came since the instance was last selected.
+    unseen: usize,
+    /// Requests until this time, in seconds since the epoch, are not new:
+    /// following a log begins with old ones.
+    old_until: u64,
 }
 
 pub struct Setting {
@@ -160,8 +172,10 @@ pub struct App {
     pub pose: Option<Pose>,
     /// Set by drawing; later ones are on top.
     pub targets: Vec<(Rect, Target)>,
-    log: VecDeque<(u64, Access)>,
-    next_entry: u64,
+    /// By the name of the instance.
+    logs: HashMap<String, Log>,
+    /// When the TUI was started, in seconds since the epoch.
+    pub started: u64,
     /// Selected request; None follows the end of the log.
     cursor: Option<u64>,
     /// Name of the selected instance, which stays selected when others come
@@ -193,8 +207,8 @@ impl App {
             mascot: None,
             pose: None,
             targets: Vec::new(),
-            log: VecDeque::new(),
-            next_entry: 0,
+            logs: HashMap::new(),
+            started: 0,
             cursor: None,
             selected: None,
             select_next: None,
@@ -210,6 +224,7 @@ impl App {
         let old = self.table.selected().unwrap_or(0);
         self.rows = rows;
         self.loaded = true;
+        self.logs.retain(|n, _| self.rows.iter().any(|r| r.summary.name == *n));
         let new = |n: &mut String| self.rows.iter().position(|r| r.summary.name == *n);
         if let Some(i) = self.select_next.as_mut().and_then(new) {
             self.select_next = None;
@@ -230,7 +245,11 @@ impl App {
 
     fn select(&mut self, i: usize) {
         let row = self.rows.get(i.min(self.rows.len().saturating_sub(1)));
-        self.selected = row.map(|r| r.summary.name.clone());
+        let name = row.map(|r| r.summary.name.clone());
+        if name != self.selected {
+            self.selected = name;
+            self.show_log();
+        }
         self.sync_table();
         self.pane_state = ListState::default();
         self.sync_pane(0);
@@ -274,24 +293,59 @@ impl App {
 
     // ---------------------------------------------------------------- log --
 
-    pub fn clear_log(&mut self) {
-        self.log.clear();
-        self.mascot.iter_mut().for_each(Mascot::reset);
-        self.cursor = None;
+    fn log(&self) -> Option<&Log> {
+        self.logs.get(self.selected.as_ref()?)
     }
 
-    pub fn add_access(&mut self, a: Access) {
-        self.mascot.iter_mut().for_each(|m| m.request(&a));
-        if self.log.len() == MAX_LOG {
-            self.log.pop_front();
+    /// The log of another instance is shown now.
+    fn show_log(&mut self) {
+        self.cursor = None;
+        self.mascot.iter_mut().for_each(Mascot::reset);
+        if let Some(log) = self.selected.as_ref().and_then(|n| self.logs.get_mut(n)) {
+            log.unseen = 0;
+            for (_, a) in &log.entries {
+                self.mascot.iter_mut().for_each(|m| m.request(a));
+            }
         }
-        self.log.push_back((self.next_entry, a));
-        self.next_entry += 1;
+    }
+
+    /// The log of `name` is read from the start again.
+    pub fn clear_log(&mut self, name: &str) {
+        if let Some(log) = self.logs.get_mut(name) {
+            let last = log.entries.back().and_then(|(_, a)| epoch(&a.time));
+            log.old_until = log.old_until.max(last.unwrap_or(0));
+            log.entries.clear();
+        }
+        if self.selected.as_deref() == Some(name) {
+            self.show_log();
+        }
+    }
+
+    pub fn add_access(&mut self, name: &str, a: Access) {
+        let old_until = self.started;
+        let log =
+            self.logs.entry(name.into()).or_insert_with(|| Log { old_until, ..Log::default() });
+        if self.selected.as_deref() == Some(name) {
+            self.mascot.iter_mut().for_each(|m| m.request(&a));
+        } else if a.denied && epoch(&a.time).is_some_and(|t| t > log.old_until) {
+            log.unseen += 1;
+        }
+        if log.entries.len() == MAX_LOG {
+            log.entries.pop_front();
+        }
+        log.entries.push_back((log.next_entry, a));
+        log.next_entry += 1;
+    }
+
+    /// Denied requests of an instance that came since it was last selected.
+    pub fn unseen(&self, name: &str) -> usize {
+        self.logs.get(name).map_or(0, |l| l.unseen)
     }
 
     /// Requests that are shown, with their numbers.
     pub fn shown(&self) -> Vec<&(u64, Access)> {
-        self.log.iter().filter(|(_, a)| a.denied || !self.denied_only).collect()
+        let entries = self.log().into_iter().flat_map(|l| &l.entries);
+        entries.filter(|(_, a)| a.denied || !self.denied_only).collect()
     }
 
     pub fn following(&self) -> bool {
@@ -994,11 +1048,11 @@ pub mod tests {
         let mut a = app();
         press(&mut a, "a");
         assert_eq!(a.dialog, None);
-        a.add_access(access("CONNECT New.example.com 443 TCP_DENIED 403"));
-        a.add_access(access("CONNECT x.ok.org 443 TCP_TUNNEL 200"));
+        a.add_access("api", access("CONNECT New.example.com 443 TCP_DENIED 403"));
+        a.add_access("api", access("CONNECT x.ok.org 443 TCP_TUNNEL 200"));
         press(&mut a, "a");
         // A request that arrives now must not change what is confirmed.
-        a.add_access(access("CONNECT evil.org 443 TCP_DENIED 403"));
+        a.add_access("api", access("CONNECT evil.org 443 TCP_DENIED 403"));
         assert_eq!(press(&mut a, " q"), None);
         assert_eq!(press(&mut a, "y"), run(&["domains", "api", "add", "new.example.com"]));
         a.busy = None;
@@ -1018,15 +1072,44 @@ pub mod tests {
             ("CONNECT x.ok.org 443 TCP_DENIED 403", "already allowed by .ok.org"),
         ] {
             let mut a = app();
-            a.add_access(access(line));
+            a.add_access("api", access(line));
             press(&mut a, "a");
             assert_eq!(a.dialog, None, "{line}");
             assert!(a.messages[0].contains(why), "{:?}", a.messages);
         }
         let mut a = app();
-        a.add_access(access("CONNECT x.ok.org 443 TCP_TUNNEL 200"));
+        a.add_access("api", access("CONNECT x.ok.org 443 TCP_TUNNEL 200"));
         press(&mut a, "\t^a");
         assert!(a.messages[0].contains("not denied"));
+    }
+
+    #[test]
+    fn denials_of_other_instances() {
+        let mut a = app();
+        let denied = |a: &mut App, name: &str, time: &str| {
+            let line = format!("paddock-access {time} 10.0.0.2 CONNECT x.org 443 TCP_DENIED 403");
+            a.add_access(name, Access::parse(line.as_bytes()).unwrap());
+        };
+        let unseen = |a: &App| ["api", "web"].map(|n| a.unseen(n));
+        a.started = epoch("2026-01-01T10:00:00+0000").unwrap();
+        // Older than the TUI, or of the instance that is shown.
+        denied(&mut a, "web", "2026-01-01T10:59:59+0100");
+        denied(&mut a, "api", "2026-01-01T10:00:01+0000");
+        assert_eq!(unseen(&a), [0, 0]);
+        denied(&mut a, "web", "2026-01-01T10:00:01+0000");
+        denied(&mut a, "web", "2026-01-01T10:00:01+0000");
+        assert_eq!((unseen(&a), a.shown().len()), ([0, 2], 1));
+        // Reading the log again does not count them again.
+        a.clear_log("web");
+        denied(&mut a, "web", "2026-01-01T10:00:01+0000");
+        denied(&mut a, "web", "2026-01-01T10:00:02+0000");
+        assert_eq!(unseen(&a), [0, 3]);
+        press(&mut a, "v");
+        assert_eq!((unseen(&a), a.shown().len()), ([0, 0], 2));
+        press(&mut a, "^");
+        assert_eq!((unseen(&a), a.shown().len()), ([0, 0], 1));
+        a.set_rows(vec![row("api", "running", &[])]);
+        assert_eq!(a.logs.len(), 1);
     }
 
     #[test]
@@ -1034,19 +1117,19 @@ pub mod tests {
         let mut a = app();
         for i in 0..5 {
             let code = if i % 2 == 0 { "TCP_DENIED" } else { "TCP_TUNNEL" };
-            a.add_access(access(&format!("CONNECT h{i}.org 443 {code} 1")));
+            a.add_access("api", access(&format!("CONNECT h{i}.org 443 {code} 1")));
         }
         assert_eq!((a.log_position(), a.following()), (Some(4), true));
         press(&mut a, "\t^^");
-        a.add_access(access("CONNECT h5.org 443 TCP_TUNNEL 1"));
+        a.add_access("api", access("CONNECT h5.org 443 TCP_TUNNEL 1"));
         assert_eq!((a.log_position(), a.following()), (Some(2), false));
         press(&mut a, "d");
         assert_eq!((a.shown().len(), a.log_position()), (3, Some(1)));
         press(&mut a, "vv");
         assert!(a.following());
         for _ in 0..MAX_LOG + 5 {
-            a.add_access(access("CONNECT x.org 443 TCP_DENIED 1"));
+            a.add_access("api", access("CONNECT x.org 443 TCP_DENIED 1"));
         }
-        assert_eq!(a.log.len(), MAX_LOG);
+        assert_eq!(a.logs["api"].entries.len(), MAX_LOG);
     }
 }

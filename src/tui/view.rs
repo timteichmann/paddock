@@ -170,6 +170,7 @@ fn instances(f: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
     let outdated = app.rows.iter().map(|r| r.outdated.join(",").len()).max().unwrap_or(0) as u16;
+    let denied = app.rows.iter().any(|r| app.unseen(&r.summary.name) > 0);
     let rows = app.rows.iter().map(|r| {
         let s = &r.summary;
         let mut cells = vec![
@@ -180,6 +181,11 @@ fn instances(f: &mut Frame, app: &mut App, area: Rect) {
             Cell::new(s.packages.to_string()),
             Cell::new(Line::from(size(app.sizes.get(&s.name))).right_aligned()),
         ];
+        if denied {
+            let n = Some(app.unseen(&s.name)).filter(|n| *n > 0);
+            let n = n.map_or(String::new(), |n| n.to_string());
+            cells.push(Cell::new(Line::from(n).right_aligned()).fg(Color::Red));
+        }
         if outdated > 0 {
             cells.push(Cell::new(r.outdated.join(",")).fg(Color::Yellow));
         }
@@ -199,6 +205,10 @@ fn instances(f: &mut Frame, app: &mut App, area: Rect) {
         Constraint::Length(8),
     ];
     let mut header = vec!["NAME", "STATE", "TOOL", "DOMAINS", "PKGS", "    SIZE"];
+    if denied {
+        widths.push(Constraint::Length(6));
+        header.push("DENIED");
+    }
     if outdated > 0 {
         widths.push(Constraint::Length(outdated.max(8)));
         header.push("RECREATE");
@@ -471,8 +481,8 @@ mod tests {
     #[test]
     fn main_screen() {
         let mut a = app();
-        a.add_access(access("CONNECT api.anthropic.com 443 TCP_TUNNEL 200"));
-        a.add_access(access("CONNECT example.com 443 TCP_DENIED 403"));
+        a.add_access("api", access("CONNECT api.anthropic.com 443 TCP_TUNNEL 200"));
+        a.add_access("api", access("CONNECT example.com 443 TCP_DENIED 403"));
         a.message("$ paddock start api");
         a.sizes.insert("api".into(), 2_345_678_901);
         let s = screen(&mut a, 90, 20);
@@ -513,7 +523,7 @@ mod tests {
         let run = |args: &[&str]| Some(Action::Run(args.iter().map(|s| s.to_string()).collect()));
         let mut a = app();
         for i in 0..50 {
-            a.add_access(access(&format!("CONNECT h{i}.org 443 TCP_DENIED 403")));
+            a.add_access("api", access(&format!("CONNECT h{i}.org 443 TCP_DENIED 403")));
         }
         click(&mut a, "web ");
         assert_eq!(a.table.selected(), Some(1));
@@ -561,7 +571,7 @@ mod tests {
     fn long_answers_can_be_clicked() {
         let mut a = app();
         let host = format!("{}.org", ["a".repeat(60), "b".repeat(60)].join("."));
-        a.add_access(access(&format!("CONNECT {host} 443 TCP_DENIED 403")));
+        a.add_access("api", access(&format!("CONNECT {host} 443 TCP_DENIED 403")));
         press(&mut a, "a");
         let click = MouseEventKind::Down(MouseButton::Left);
         assert_eq!((mouse(&mut a, click, "n  no"), a.dialog.clone()), (None, None));
@@ -612,6 +622,15 @@ mod tests {
     }
 
     #[test]
+    fn denied_column() {
+        let mut a = app();
+        assert!(!screen(&mut a, 90, 20).contains("DENIED"));
+        a.add_access("web", access("CONNECT x.org 443 TCP_DENIED 403"));
+        let s = screen(&mut a, 90, 20);
+        assert!(s.contains("SIZE  DENIED  WORK") && s.contains("-       1  /home"), "{s}");
+    }
+
+    #[test]
     fn sizes() {
         assert_eq!([None, Some(&0), Some(&1_960_000_000)].map(size), ["-", "0.0 GB", "2.0 GB"]);
     }
@@ -641,7 +660,7 @@ mod tests {
     #[test]
     fn control_characters_are_not_drawn() {
         let mut a = app();
-        a.add_access(access("CONNECT x\u{1b}[2J\u{7}.org 443 TCP_DENIED 403"));
+        a.add_access("api", access("CONNECT x\u{1b}[2J\u{7}.org 443 TCP_DENIED 403"));
         a.message("bad \u{1b}[31m");
         assert!(!screen(&mut a, 90, 20).contains(|c: char| c.is_control() && c != '\n'));
     }
@@ -673,7 +692,7 @@ mod tests {
             ] {
                 let mut a = app();
                 a.tools = vec![Tool { name: "claude".into(), settings: vec![] }];
-                a.add_access(access("CONNECT example.com 443 TCP_DENIED 403"));
+                a.add_access("api", access("CONNECT example.com 443 TCP_DENIED 403"));
                 press(&mut a, keys);
                 screen(&mut a, w, h);
             }
