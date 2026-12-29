@@ -75,6 +75,9 @@ HTTP 403. Depending on the tool this shows up as:
 - pip: `ProxyError ... 403 Forbidden`
 - git: `Received HTTP code 403 from proxy after CONNECT`
 
+A TLS connection that is cut off right after the proxy accepted it (curl: exit
+status 35) asked an allowed host for a name (SNI) that is not allowlisted.
+
 Programs that ignore `HTTPS_PROXY`, or that try to resolve names themselves,
 fail with connection or name-resolution errors instead.
 

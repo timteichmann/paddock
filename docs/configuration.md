@@ -31,7 +31,8 @@ new directory `~/.config/paddock/tools/<tool>/` with a `tool.conf` and a
   config                      optional: settings that differ from share/config
   images                      written by `paddock build`: built version per tool
   build/                      optional extra build-context files (e.g. a corporate CA)
-  squid-extra.conf            optional, included at the end of every squid.conf (e.g. cache_peer)
+  squid-extra.conf            optional, included at the end of every squid.conf (e.g. cache_peer; tunnels
+                              still go through the check of the TLS name first)
   ...                         optional overrides of data files (see above)
   instances/<name>/
     tool                      the instance's tool
@@ -39,7 +40,7 @@ new directory `~/.config/paddock/tools/<tool>/` with a `tool.conf` and a
     domains.txt               per-instance extra domains
     packages.txt              per-instance extra pacman packages (see below)
     settings.txt              tool settings that are on for this instance (see below)
-    proxy/                    generated: squid.conf + allowlist.txt (mounted read-only into the proxy)
+    proxy/                    generated: squid.conf, allowlist.txt, tls.pem (mounted read-only into the proxy)
     session.lock              held by running attach/shell sessions
     keep-running              present while an instance started with `paddock start` runs
 ```

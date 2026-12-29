@@ -66,6 +66,10 @@ jobs:
       - run: tests/scenarios.sh
       - run: sudo apt-get update && sudo apt-get install -y tmux
       - run: tests/tui.py
+      # In Arch, as the proxy image has its Squid.
+      - run: >-
+          docker run --rm -v "$PWD:/w:ro" docker.io/library/archlinux:latest bash -c
+          'pacman -Syu --noconfirm --needed squid openssl curl python >/dev/null && useradd u && runuser -u u /w/tests/proxy.py'
 
   install:
     needs: bump

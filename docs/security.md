@@ -23,7 +23,10 @@ other tools on a workspace the agent can write to.
   (`dstdomain -n`, no reverse DNS); `CONNECT` only to 443; plain HTTP only to
   port 80; destinations that resolve to loopback, RFC 1918, CGNAT, link-local,
   documentation/benchmark ranges, multicast, and IPv6 ULA/link-local/mapped/NAT64
-  are denied even when the name is allowlisted. No TLS interception.
+  are denied even when the name is allowlisted. The name in the TLS connection has to be
+  allowlisted too: Squid reads it and passes the connection on unchanged. No TLS
+  interception; the certificate in `proxy/tls.pem` is only there because Squid
+  demands one, and nothing trusts it.
 - **Hardening:** both containers run with `--cap-drop=ALL`, `no-new-privileges`,
   pids/memory/cpu limits, no `--privileged`, no devices, and no host network,
   PID or IPC namespaces. The proxy runs as an unprivileged user on a read-only
@@ -33,11 +36,10 @@ other tools on a workspace the agent can write to.
 
 - Exfiltration to allowlisted domains is possible (non-goal). Allowlisting a broad
   domain such as `.githubusercontent.com` or `.amazonaws.com` widens it a lot.
-- The proxy checks the host name of a `CONNECT`, not the one in the TLS connection inside.
-  Many sites share the servers of a CDN, so an agent that may reach one of them
-  can possibly reach others there by asking for another name (SNI, or the `Host`
-  header). Keep this in mind for allowlisted domains behind a CDN, also those that
-  the tool needs.
+- Many sites share the servers of a CDN. The proxy ends a TLS connection that asks an
+  allowed host for a name (SNI) that is not allowed. It cannot see more without
+  intercepting TLS: a connection that names no site or hides the name (ECH), or a
+  `Host` header inside that names another one. Most CDNs refuse these, but not all.
 - If the host has a **public** IP and an allowlisted name resolves to it, the
   proxy will connect to it. Private and host-internal addresses are blocked.
 - Squid resolves a name once for the policy check and reuses that answer to

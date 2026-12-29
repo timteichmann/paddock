@@ -116,6 +116,7 @@ case "$1 ${2-}" in
     if [[ $* == *dangling* ]]; then cat "$STUB/dangling" 2>/dev/null || true
     else list img "$@"; fi ;;
   "images --format") for f in "$STUB"/img/*; do n=$(basename "$f"); echo "${n//%//}"; done ;;
+  "run --rm") log "$@"; printf -- '-----BEGIN PRIVATE KEY-----\n-----BEGIN CERTIFICATE-----\n' ;;
   "build "*)
     log "$@"
     name="" file="" args=("$@")
@@ -135,6 +136,7 @@ case "$1 ${2-}" in
     fi ;;
   "logs "*)
     echo "2026/01/01 kid1| Accepting HTTP Socket connections at conn1 local=10.89.1.254:3128 remote=[::]" >&2
+    echo "2026/01/01 kid1| Accepting SSL bumped HTTP Socket connections at conn2 local=127.0.0.1:3129 remote=[::]" >&2
     cat "$STUB/access" 2>/dev/null || true ;;
   "exec "*)
     log "$@"

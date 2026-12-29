@@ -147,6 +147,8 @@ check "node fetch() goes through the proxy" \
   ax "$T1" node -e "fetch('https://api.anthropic.com').then(() => process.exit(0), () => process.exit(1))"
 check "plain http://$DENIED is denied (403)" test "$(http_code "$T1" "http://$DENIED")" = 403
 check "allowlisted domain on a non-443 port is denied" proxy_denied "$T1" https://api.anthropic.com:8443
+check_not "an allowed host is not reached under another name (SNI)" \
+  ax "$T1" curl -sk -m 10 -o /dev/null --connect-to "$DENIED:443:api.anthropic.com:443" "https://$DENIED"
 check "proxy log records the denial" test "$(verdict "$T1" "$DENIED")" = DENIED
 
 section "3. no route around the proxy"

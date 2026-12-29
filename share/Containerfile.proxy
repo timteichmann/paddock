@@ -1,4 +1,5 @@
 # paddock proxy image: Squid only. Config is mounted per instance at runtime.
+# Needs bash, openssl and a Squid built with OpenSSL (for ssl_bump), as in Arch.
 ARG BASE_IMAGE=docker.io/library/archlinux:latest
 FROM ${BASE_IMAGE}
 RUN pacman -Syu --noconfirm --needed squid \
