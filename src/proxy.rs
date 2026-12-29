@@ -16,6 +16,7 @@ use crate::config::{Instance, read_list};
 use crate::domains::dedupe;
 use crate::fsutil::{atomic_write, remove_all};
 use crate::podman;
+use crate::quote::printable;
 use crate::ui::{Context, Fail, Res, err_line, out_bytes};
 use crate::validate::Item;
 
@@ -298,10 +299,12 @@ impl Access {
     }
 }
 
-/// `TIME ALLOWED/DENIED METHOD host:port (squid-code status)`
+/// `TIME ALLOWED/DENIED METHOD host:port (squid-code status)`. The agent chooses the
+/// method and the host.
 impl fmt::Display for Access {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let Access { time, method, host, port, code, status, .. } = self;
+        let (method, host) = (printable(method), printable(host));
         let verdict = if self.denied { "DENIED" } else { "ALLOWED" };
         write!(f, "{time} {verdict:<7} {method:<7} {host}:{port} ({code} {status})")
     }
@@ -326,6 +329,9 @@ mod tests {
             b"paddock-access 2026-01-01T00:00:00+0000 10.0.0.2 GET example.com 80 TCP_DENIED 403";
         let want = "2026-01-01T00:00:00+0000 DENIED  GET     example.com:80 (TCP_DENIED 403)";
         assert_eq!(Access::parse(l).unwrap().to_string(), want);
+        let l = b"paddock-access 2026-01-01T00:00:00+0000 10.0.0.2 G\x1b[2J x\x07.com 80 TCP_DENIED 403";
+        let text = Access::parse(l).unwrap().to_string();
+        assert!(text.contains(r"$'G\E[2J' $'x\a.com':80"), "{text}");
         assert!(Access::parse(b"2026/01/01 kid1| Starting").is_none());
         assert!(Access::parse(b"").is_none());
     }

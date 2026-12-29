@@ -3,6 +3,8 @@
 
 //! Shell quoting like bash's `printf %q`.
 
+use std::borrow::Cow;
+
 /// Quotes `s` for a shell. Control and other unprintable characters come out
 /// as escapes, so names chosen by the agent cannot reach the terminal raw.
 pub fn quote(s: &[u8]) -> String {
@@ -28,6 +30,11 @@ pub fn quote(s: &[u8]) -> String {
         prev = Some(c);
     }
     r
+}
+
+/// `s` as it is, or quoted if it has characters that could mess up the terminal.
+pub fn printable(s: &str) -> Cow<'_, str> {
+    if s.chars().any(unprintable) { quote(s.as_bytes()).into() } else { s.into() }
 }
 
 fn unprintable(c: char) -> bool {
@@ -70,7 +77,7 @@ fn ansi_c(s: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::quote;
+    use super::{printable, quote};
 
     #[test]
     fn plain_and_special() {
@@ -80,6 +87,13 @@ mod tests {
         assert_eq!(quote(b"#a#"), "\\#a#");
         assert_eq!(quote(b"~a~:~"), "\\~a~:\\~");
         assert_eq!(quote("ü".as_bytes()), "ü");
+    }
+
+    #[test]
+    fn only_quoted_if_needed() {
+        assert_eq!(printable("[::1] ü"), "[::1] ü");
+        assert_eq!(printable("a\u{1b}[2J"), "$'a\\E[2J'");
+        assert_eq!(printable("a\u{9b}2J"), "$'a\\302\\2332J'");
     }
 
     #[test]
