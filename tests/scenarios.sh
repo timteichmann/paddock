@@ -109,7 +109,7 @@ s_arguments() {
 s_workspaces() {
   ready; p create claude a "$R/ws/a"
   local w
-  for w in / "$HOME" "$R" "$HOME/.ssh/x" "$C/x" "$C" "$PADDOCK_DATA_DIR/x" "$STUB/store/x" \
+  for w in / "$HOME" "$R" "$HOME/.ssh/x" "$C/x" "$C" "$PADDOCK_DATA_DIR/x" "${PADDOCK%/*}/x" "$STUB/store/x" \
     "$R/ws" "$R/ws/a/b"; do p create claude b "$w"; done
   ln -s "$R/ws/a/in" "$R/link"; p create claude b "$R/link/x"
   ln -s "$HOME/.config" "$R/link2"; p create claude b "$R/link2/x"
@@ -217,7 +217,7 @@ s_cleanup() {
   images other:1.0.0 claude:1.0.0 claude:1.1.0
   echo built=x >"$STUB/img/localhost%my-paddock-x:1" # not paddock's
   echo localhost/paddock-claude:1.1.0 >"$STUB/in-use"; echo x1 >"$STUB/dangling"
-  p prune; p purge --force --keep-images; ls -A "$HOME/.config"; ls -A "$R/ws"
+  p prune; p purge; p purge --force --keep-images; ls -A "$HOME/.config"; ls -A "$R/ws"
   p purge --force; p purge --force; ls "$STUB/img"
 }
 
@@ -418,7 +418,7 @@ s_terminal() {
 # ------------------------------------------------------------------- driver --
 # Replaces what differs between runs and machines; shows control characters.
 normalize() {
-  sed -E "s#/tmux-$UID#/tmux-UID#g; s#$R/tmp/paddock\.[0-9a-f]+(/list\.txt)?#TMP#g; s#$R#ROOT#g; s#$PADDOCK_DATA_DIR#DATA#g
+  sed -E "s#/tmux-$UID#/tmux-UID#g; s#$R/tmp/paddock\.[0-9a-f]+(/list\.txt)?#TMP#g; s#$R#ROOT#g; s#$PADDOCK_DATA_DIR#DATA#g; s#${PADDOCK%/*}#BIN#g
     s/(PADDOCK_SESSION=|_ )[0-9a-f]{16}/\1ID/g; s/--user $(id -u):$(id -g) /--user UID:GID /
     s/^paddock [0-9]+\.[0-9]+\.[0-9]+[^ ]*/paddock VERSION/" | cat -v
 }

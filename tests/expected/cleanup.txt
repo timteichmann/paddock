@@ -19,6 +19,18 @@ paddock: kept localhost/paddock-claude:1.1.0: still in use ('paddock recreate' s
 paddock: removed untagged image x1
 paddock: 2 image(s) removed
 -> 0
+$ paddock purge
+paddock purge removes:
+  instance a                    containers, networks, home volume (login); workspace ROOT/ws/a is kept
+  instance b                    containers, networks, home volume (login); no config left
+  image    localhost/paddock-claude:1.1.0
+  image    localhost/paddock-claude:2.0.0
+  image    localhost/paddock-other:1.0.0
+  image    localhost/paddock-base:latest
+  image    localhost/paddock-proxy:latest
+  config   ROOT/home/.config/paddock (settings, overrides, instance definitions)
+paddock: error: cannot ask for confirmation (no terminal); use --force
+-> 1
 $ paddock purge --force --keep-images
 paddock purge removes:
   instance a                    containers, networks, home volume (login); workspace ROOT/ws/a is kept
