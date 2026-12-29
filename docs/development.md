@@ -39,11 +39,11 @@ test 5, default `example.com`), `PD_TEST_DOMAIN2` (default `example.org`),
 
 ## Versions
 
-The version `x.y.z` is in `Cargo.toml`. In each pull request to `main`, GitHub Actions
-(`.github/workflows/version.yml`) raises `z` once and pushes a commit "Version x.y.z" to
-the pull request's branch, so pull before you push to it again. For a new `x` or `y`,
-change the version in `Cargo.toml` and run `cargo check`, which updates `Cargo.lock`; a
-branch that changes the version itself is left as it is.
+The version `x.y.z` is in `Cargo.toml`. In each pull request to `main`, the job `bump` in
+`.github/workflows/ci.yml` raises `z` once, pushes a commit "Version x.y.z" to the pull
+request's branch and starts CI for it, so pull before you push to the branch again. For a
+new `x` or `y`, change the version in `Cargo.toml` and run `cargo check`, which updates
+`Cargo.lock`; a branch that changes the version itself is left as it is.
 
 Two pull requests open at the same time get the same version. After the first is merged,
 update the second from `main` ("Update branch"), and it gets the next one. Pull requests

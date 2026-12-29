@@ -4,7 +4,7 @@
 #
 # Raises the last number of the version (x.y.Z) in Cargo.toml and Cargo.lock and
 # pushes that as a commit to the branch of a pull request.
-# .github/workflows/version.yml runs it on each push to a pull request.
+# .github/workflows/ci.yml runs it on each push to a pull request.
 #
 #   packaging/bump-version.sh BRANCH    the pull request's branch, checked out
 #
