@@ -270,6 +270,10 @@ pub fn search(ws: &Path) -> Found {
     if g.is_dir() && !is_symlink(&g) {
         search_dir(ws, git, &mut found);
     }
+    // find has them in the order of the file system, which can change.
+    for l in [&mut found.nested, &mut found.unlisted, &mut found.own] {
+        l.sort();
+    }
     found
 }
 

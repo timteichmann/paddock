@@ -264,7 +264,7 @@ s_git_names() {
   p check a
   del "$w/"$'x\r\e[2Ky' "$g/worktrees"
   mkdir -p "$w"/{1,2,3,4,5,6,7}/.git
-  p check a | sed 's#[1-7]/\.git#N/.git#g'; del "$w"/[1-7] # which five depends on the file system
+  p check a; del "$w"/[1-7]
   mkdir -p "$w"/d/{objects,refs}; p check a; echo x >"$w/d/HEAD"; p check a
   del "$w"/d/{objects,refs}; p check a; echo ../x >"$w/d/commondir"; p check a; del "$w/d"
   mkdir "$g/rebase-merge"; mkfifo "$g/rebase-merge/git-rebase-todo"; p check a
