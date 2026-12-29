@@ -6,13 +6,19 @@ this host: no Podman and no network needed, but squid (built with OpenSSL),
 openssl and curl. Only addresses, ports and paths in it are changed.
 
   tests/proxy.py
+
+Waits for lines that Squid logs, never for some time. LIMIT only ends a test that
+would hang.
 """
-import http.server, os, re, shutil, socket, ssl, subprocess, sys, tempfile, threading, time
+import http.server, os, queue, re, shutil, socket, ssl, subprocess, sys, tempfile, threading
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PADDOCK = os.path.realpath(os.environ.get("PADDOCK", HERE / "../target/release/paddock"))
 IP = "127.0.0.254"  # of the proxy; the agent is 127.0.0.2
+LIMIT = 60
+LISTENS = "Accepting HTTP Socket connections at"
+CHECKS_NAMES = "Accepting SSL bumped HTTP Socket connections at"  # opened last
 failed = 0
 
 
@@ -24,10 +30,57 @@ def check(what, ok, detail=""):
         print(f"       {str(detail)[-800:]}")
 
 
+reserved = []
+
+
 def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """A port that nothing else takes until Squid opens it: not one that the kernel
+    gives to connections, and reserved among runs of this test by a socket on
+    another address."""
+    first = int(Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split()[0])
+    for port in range(first - 1, 1024, -1):
+        try:
+            mark = socket.create_server(("127.0.0.253", port))
+        except OSError:
+            continue
+        reserved.append(mark)
+        try:
+            for ip in "127.0.0.1", IP:
+                socket.create_server((ip, port)).close()
+            return port
+        except OSError:
+            continue
+    raise SystemExit("no free port")
+
+
+class Log:
+    """Runs Squid and reads what it prints."""
+    running = []
+
+    def __init__(self, conf):
+        self.process = subprocess.Popen(["squid", "-N", "-f", conf], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.running.append(self.process)
+        self.lines, self.all = queue.Queue(), []
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        for line in self.process.stdout:
+            self.all.append(line)
+            self.lines.put(line)
+        self.lines.put(None)
+
+    def wait(self, wanted):
+        """The next lines up to one for which wanted() holds."""
+        lines = []
+        while not lines or not wanted(lines[-1]):
+            try:
+                line = self.lines.get(timeout=LIMIT)
+            except queue.Empty:
+                line = None
+            if line is None:
+                raise SystemExit("Squid does not log what is expected:\n" + "".join(self.all[-40:]))
+            lines.append(line)
+        return lines
 
 
 class Answer(http.server.BaseHTTPRequestHandler):
@@ -54,6 +107,18 @@ def serve(cert=None):
         s.socket = c.wrap_socket(s.socket, server_side=True, do_handshake_on_connect=False)
     threading.Thread(target=s.serve_forever, daemon=True).start()
     return s.server_address[1]
+
+
+def receive(connection, end=None):
+    """What comes until `end`, or until the other side closes the connection."""
+    connection.settimeout(LIMIT)
+    got = b""
+    try:
+        while not (end and end in got) and (data := connection.recv(1000)):
+            got += data
+    except ConnectionError:
+        pass
+    return got
 
 
 def source(name):
@@ -85,19 +150,18 @@ class Squid:
         pem = subprocess.run(["sh", "-c", source("MAKE_CERT").replace("/tmp/", f"{d}/")], capture_output=True, check=True).stdout
         (self.dir / "tls.pem").write_bytes(pem)
         self.port, inner = free_port(), free_port()
-        self.log, self.cache_log = d / "access", d / "cache"
         conf = (self.dir / "squid.conf").read_text()
         for old, new in [
             ("10.89.1.254", IP), ("10.89.1.0/24", "127.0.0.0/24"), ("3128", str(self.port)), ("3129", str(inner)),
-            ("/etc/paddock", str(self.dir)), ("stdio:/dev/stdout", f"stdio:{self.log}"), ("/dev/stderr", str(self.cache_log)),
-            ("/tmp/squid.pid", f"{d}/pid"), ("port_https port 443", f"port_https port 443 {https}"),
+            ("/etc/paddock", str(self.dir)), ("/tmp/squid.pid", f"{d}/pid"), ("port_https port 443", f"port_https port 443 {https}"),
             ("port_http port 80", f"port_http port 80 {plain}"), (" 127.0.0.0/8 ", " "),
             ("icp_port 0", f"icp_port 0\nhosts_file {r}/hosts"),
         ]:
             assert old in conf, old
             conf = conf.replace(old, new)
         (self.dir / "squid.conf").write_text(conf)
-        self.process = subprocess.Popen(["squid", "-N", "-f", self.dir / "squid.conf"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.log = Log(self.dir / "squid.conf")
+        self.log.wait(lambda l: CHECKS_NAMES in l)
 
     def probe(self):
         return subprocess.run(["bash", "-c", source("PROBE"), "_", IP, str(self.port)]).returncode == 0
@@ -108,13 +172,17 @@ class Squid:
         host, port = re.search(r"//([^/:]+):(\d+)", url).groups()
         if via:
             args = ["--connect-to", f"{host}:{port}:{via}:{port}", *args]
-        p = subprocess.run(["curl", "-sk", "-m", "10", "--noproxy", "", "--interface", "127.0.0.2", "-x", f"http://{IP}:{self.port}",
+        p = subprocess.run(["curl", "-sk", "-m", str(LIMIT), "--noproxy", "", "--interface", "127.0.0.2", "-x", f"http://{IP}:{self.port}",
                             "-w", " %{http_connect} %{http_code}", *args, url], capture_output=True, text=True)
         text, connect, code = p.stdout.rsplit(" ", 2)
         return text.strip(), int(connect), int(code), p.returncode
 
-    def requests(self):
-        return [l.split()[2:] for l in self.log.read_text().splitlines()]
+    def logged(self, *last):
+        """The requests in the next lines of the log, up to one that ends so."""
+        # Squid adds this if curl hangs up before it is done.
+        words = lambda l: l.replace("_ABORTED", "").split()
+        lines = self.log.wait(lambda l: words(l)[-len(last):] == [str(x) for x in last])
+        return [words(l)[2:] for l in lines if l.startswith("paddock-access ")]
 
 
 def main(r):
@@ -130,35 +198,41 @@ icp_port 0
 pid_filename {r}/corp.pid
 hosts_file {r}/hosts
 cache deny all
-cache_log {r}/corp.cache
-access_log stdio:{r}/corp.access
+cache_log /dev/stderr
+access_log stdio:/dev/stdout
 shutdown_lifetime 0 seconds
 http_access allow all
 """)
-    corp_squid = subprocess.Popen(["squid", "-N", "-f", r / "corp.conf"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    squids = {
-        "": Squid(r, "direct", https, plain),
-        "with a cache_peer: ": Squid(r, "peer", https, plain, f"cache_peer 127.0.0.1 parent {corp} 0 no-query default name=corp\nnever_direct allow all\n"),
-    }
     try:
+        corp_log = Log(r / "corp.conf")
+        corp_log.wait(lambda l: LISTENS in l)
+        squids = {
+            "": Squid(r, "direct", https, plain),
+            "with a cache_peer: ": Squid(r, "peer", https, plain, f"cache_peer 127.0.0.1 parent {corp} 0 no-query default name=corp\nnever_direct allow all\n"),
+        }
         for how, s in squids.items():
             url = lambda host, port=https: f"https://{host}:{port}/"
-            check(f"{how}the probe gets through", s.probe(), s.cache_log.read_text())
+            check(f"{how}the probe gets through", s.probe(), "".join(s.log.all))
             g = s.get(url("ok.test"))
             check(f"{how}the first tunnel works", g == ("reached ok.test", 200, 200, 0), g)
-            check(f"{how}... and is logged once, without the probe", s.requests() == [["127.0.0.2", "CONNECT", "ok.test", str(https), "TCP_TUNNEL", "200"]], s.requests())
+            ok = ["CONNECT", "ok.test", str(https), "TCP_TUNNEL", "200"]
+            logged = s.logged(*ok)
+            check(f"{how}... and is logged once, without the probe", logged == [["127.0.0.2", *ok]], logged)
             g = s.get(url("www.wild.test"))
             check(f"{how}a subdomain works", g[0] == "reached www.wild.test", g)
+            logged = s.logged("www.wild.test", https, "TCP_TUNNEL", "200")
+            check(f"{how}... and is the next in the log", len(logged) == 1, logged)
             g = s.get(url("ok2.test"), via="ok.test")
             check(f"{how}another allowed name works", g[0] == "reached ok2.test", g)
             g = s.get(url("ok.test"), "--tls-max", "1.2")
             check(f"{how}TLS 1.2 works", g[0] == "reached ok.test", g)
             g = s.get(url("evil.test"))
-            check(f"{how}a denied host gets 403", g[1:] == (403, 0, 7) or g[1] == 403, g)
+            check(f"{how}a denied host gets 403", g[1] == 403, g)
+            denied = ["CONNECT", "evil.test", str(https), "TCP_DENIED", "403"]
+            s.logged(*denied)
             g = s.get(url("evil.test"), via="ok.test")
             check(f"{how}a denied name in an allowed tunnel is not reached", "reached" not in g[0] and g[3] != 0, g)
-            denied = ["CONNECT", "evil.test", str(https), "TCP_DENIED", "403"]
-            check(f"{how}... and is logged as denied", [l[1:] for l in s.requests()].count(denied) == 2, s.requests())
+            check(f"{how}... and is logged as denied", s.logged(*denied))
             for host, port, what in ("private.test", https, "a private address"), ("ok.test", plain + 1, "another port"), ("127.0.0.1", 3129, "an address"):
                 g = s.get(url(host, port))
                 check(f"{how}{what} gets 403", g[1] == 403, g)
@@ -167,34 +241,28 @@ http_access allow all
             g = s.get(f"http://evil.test:{plain}/")
             check(f"{how}... and is denied for another host", g[2] == 403, g)
             with socket.create_connection((IP, s.port), source_address=("127.0.0.2", 0)) as c:
-                c.settimeout(5)
                 c.sendall(f"CONNECT ok.test:{plain} HTTP/1.1\r\n\r\n".encode())
-                check(f"{how}no tunnel to port 80", b" 403 " in c.recv(100))
+                check(f"{how}no tunnel to port 80", b" 403 " in receive(c, b"\r\n\r\n"))
             with socket.create_connection((IP, s.port), source_address=("127.0.0.2", 0)) as c:
-                c.settimeout(3)
                 c.sendall(f"CONNECT ok.test:{https} HTTP/1.1\r\n\r\n".encode())
-                c.recv(100)
+                receive(c, b"\r\n\r\n")
                 c.sendall(b"GET / HTTP/1.0\r\n\r\n")
-                try:
-                    got = c.recv(1000)
-                except (TimeoutError, ConnectionError):
-                    got = b""
+                got = receive(c)  # until Squid closes it
                 check(f"{how}a tunnel without TLS reaches nothing", b"reached" not in got, got)
             # As after `domains add`.
             allow = s.dir / "allowlist.txt"
             allow.write_text(allow.read_text() + "evil.test\n")
             subprocess.run(["squid", "-k", "reconfigure", "-f", s.dir / "squid.conf"], check=True, capture_output=True)
-            time.sleep(0.3)
-            check(f"{how}the probe gets through after a reload", s.probe(), s.cache_log.read_text())
+            s.log.wait(lambda l: CHECKS_NAMES in l)
+            check(f"{how}the probe gets through after a reload", s.probe(), "".join(s.log.all))
             g = s.get(url("evil.test"), via="ok.test")
             check(f"{how}... and a name that is allowed now is reached", g[0] == "reached evil.test", g)
-        corp_log = (r / "corp.access").read_text()
-        check("the cache_peer is used", "ok.test" in corp_log, corp_log)
+        check("the cache_peer is used", corp_log.wait(lambda l: "ok.test" in l))
     finally:
-        for p in [corp_squid, *(s.process for s in squids.values())]:
+        for p in Log.running:
             p.terminate()
-        for p in [corp_squid, *(s.process for s in squids.values())]:
-            p.wait(20)
+        for p in Log.running:
+            p.wait(LIMIT)
 
 
 if missing := [c for c in ("squid", "openssl", "curl") if not shutil.which(c)]:
