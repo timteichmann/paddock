@@ -96,10 +96,13 @@ def setup(tmp):
         (r / d).mkdir(parents=True)
     (stub / ".paddock-stub").touch()
     # As the stub, but a followed log does not end, and sessions run session-tool.
+    # With the file "hangup", they can be hung up. Not always: Ctrl-C also
+    # reaches paddock here, as only the real podman makes the terminal raw.
     podman = r / "bin/podman"
     podman.write_text(
         f"""#!/bin/bash
-if [[ "$1 $2" == "exec -it" ]]; then echo "session" >>"$STUB/calls"; exec "{r}/bin/session-tool"; fi
+if [[ "$1 $2" == "exec -it" ]]; then echo "session" >>"$STUB/calls"; echo $$ >"$STUB/session"; exec "{r}/bin/session-tool"; fi
+[[ ! -e "$STUB/hangup" || "$*" != *"kill -HUP"* ]] || kill -HUP "$(<"$STUB/session")" 2>/dev/null
 "{HERE}/podman-stub" "$@" || exit
 [[ "$1 $2" != "logs --follow" ]] || exec sleep 60
 """
@@ -303,6 +306,7 @@ def split(tmp):
     """Attach next to a shell of the host, in tmux."""
     r, stub, cfg, env = setup(tmp)
     env |= {"SHELL": "/bin/bash", "TMUX_TMPDIR": str(r)}
+    (stub / "hangup").touch()
     calls = lambda: (stub / "calls").read_text()
     t = Tui(env, "tui", columns=200)
 
@@ -406,6 +410,38 @@ def split(tmp):
     t.keys("\n")
     check("... and Enter returns", back(), t.out)
 
+    def f8(answer):
+        t.keys("\x1b[19~")
+        asked = t.shows("Close the session? (y/n)")
+        t.keys(answer)
+        return asked
+
+    attach()
+    panes(["agent*", "host"])
+    check("F8 asks", f8("n"), t.out)
+    t.keys("still\n")
+    check("... and no goes on", t.shows("<still>") and panes(["agent*", "host"]), t.out)
+    n = calls().count("stop -t 5 pd-a-agent")
+    f8("y")
+    check("... and yes returns without Enter", back(), t.out)
+    check("... after the instance was stopped", calls().count("stop -t 5 pd-a-agent") == n + 1, calls()[-300:])
+    attach()
+    panes(["agent*", "host"])
+    t.keys("quit\n")
+    t.shows("Press Enter")
+    f8("y")
+    check("F8 also returns after the agent ended", back(), t.out)
+    attach()
+    panes(["agent*", "host"])
+    t.keys("\x1b[17~")
+    panes(["agent", "host*"])
+    t.keys("sleep 50\n")
+    t.until(lambda: "sleep" in tmux("list-panes", "-F", "#{pane_current_command}"))
+    f8("y")
+    check("F8 keeps a command in the host's shell", panes(["host*"]), t.out)
+    f8("y")
+    check("... until it is pressed again", back(), t.out)
+
     (r / "ws/.git/objects/info").mkdir(parents=True)
     (r / "ws/.git/HEAD").write_text("ref: refs/heads/main\n")
     (r / "ws/.git/refs/replace").mkdir(parents=True)
@@ -424,6 +460,14 @@ def split(tmp):
     t.keys("echo yes-$((40+2))\n")
     check("... and yes opens it", t.shows("yes-42"), t.out)
     t.until(lambda: calls().count("\nsession\n") > n)
+    f8("y")
+    check("F8 leaves the warnings to read", t.shows("Press Enter"), t.out)
+    t.keys("\x1b[17~")
+    panes(["agent*", "host"])
+    t.keys("\n")
+    back()
+    attach()
+    panes(["agent*", "host"])
     n = calls().count("stop -t 5 pd-a-agent")
     os.close(t.fd)
     end = time.monotonic() + 10

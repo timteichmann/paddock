@@ -15,18 +15,21 @@ use crate::ui::Res;
 /// The oldest tmux that understands share/tmux.conf.
 const TMUX: (u32, u32) = (3, 2);
 
-/// Runs `paddock attach`, given as arguments. Then waits for Enter and ends
-/// the host's shell too, unless a command still runs in it: that keeps its pane.
+/// Runs `paddock attach`, given as arguments. Then waits for Enter, but not
+/// after F8 if the workspace has no warnings to read, and ends the host's shell
+/// too, unless a command still runs in it: that keeps its pane.
 const AGENT_PANE: &str = r#"
 trap : INT
 name=$1; shift
 "$@"
 code=$?
 [ "$code" = 0 ] && how= || how=" with exit status $code"
-printf "\nSession of '%s' ended%s. Press Enter to return to paddock.\n" "$name" "$how"
-[ "$(tmux list-panes -s | wc -l)" = 1 ] ||
-  printf 'If a command still runs in the host shell, that stays open until you exit it.\n'
-read -r _
+if [ "$(tmux show-options -wqv @paddock_return)" != 1 ] || ! "$1" check "$name" >/dev/null 2>&1; then
+  printf "\nSession of '%s' ended%s. Press Enter to return to paddock.\n" "$name" "$how"
+  [ "$(tmux list-panes -s | wc -l)" = 1 ] ||
+    printf 'If a command still runs in the host shell, that stays open until you exit it.\n'
+  read -r _
+fi
 for pid in $(tmux list-panes -s -F '#{pane_pid}'); do
   [ "$pid" != $$ ] || continue
   children=$(cat "/proc/$pid/task/$pid/children") 2>/dev/null || exit 0

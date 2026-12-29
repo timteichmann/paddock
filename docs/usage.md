@@ -83,6 +83,7 @@ off. `paddock attach` never uses them.
 | --- | --- |
 | `F6` | go to the other pane; opens a new shell if you left the last one |
 | `F7` | show only this pane, or both again |
+| `F8` | close the session: ends the agent and returns to the TUI, after a question |
 | `F12` | the prefix for the other keys of tmux: `F12` `[` scrolls, `q` ends that |
 
 - The right pane is **not** in the sandbox. It is marked `HOST` in red, and so is every pane
@@ -91,7 +92,8 @@ off. `paddock attach` never uses them.
   warnings, the pane shows them and asks first, as a prompt may already run git.
 - If you make the terminal narrower than `split_width`, only one pane is shown. A shell that
   you left does not open again by itself; press `F6`.
-- When the agent ends, `Enter` returns to the TUI. If a command still runs in the host's
+- When the agent ends, `Enter` returns to the TUI. `F8` needs no `Enter`, unless there are
+  warnings about the workspace. If a command still runs in the host's
   shell, that stays open until you exit it. Closing the terminal ends both.
 - With the mouse on, hold `Shift` to mark text as the terminal does. Copying in Claude Code
   itself needs a tmux that has the option `get-clipboard`; with an older one, the agent
