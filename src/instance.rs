@@ -225,6 +225,8 @@ impl Instance<'_> {
             "--label",
             &format!("paddock.tool={}", tool.name),
             "--label",
+            &format!("paddock.tool-version={}", ctx.tool_version(&tool.name).unwrap_or_default()),
+            "--label",
             &format!("paddock.packages={packages}"),
             "--label",
             &format!("paddock.settings={settings}"),
