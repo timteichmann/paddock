@@ -340,6 +340,8 @@ def split(tmp):
     check("a wide terminal is split", attach() and panes(["agent*", "host"]), t.out)
     check("... and says which pane is the host", t.shows("host: a"), t.out)
     check("... and which the agent", t.shows("paddock container: a"), t.out)
+    left = lambda: tmux("display-message", "-p", "#{T:status-left}")
+    check("the status line names the active pane", "active: paddock container: a" in left(), left())
     t.keys("hello\n")
     check("the agent has the keys", t.shows("<hello>"), t.out)
     tmux("set-buffer", "secret")
@@ -353,6 +355,7 @@ def split(tmp):
         check("... but set it", re.search(rb"\]52;[a-z]*;aGVsbG8=", out), out)
     t.keys("\x1b[17~")
     check("F6 goes to the host", panes(["agent", "host*"]), t.out)
+    check("... and the status line says so", "active: host: a" in left(), left())
     # As the agent can with OSC 52. By the middle button, the menu of the right one,
     # and F12 ].
     tmux("set-buffer", f"touch {r}/pasted\n")
