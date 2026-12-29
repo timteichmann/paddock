@@ -279,6 +279,9 @@ s_git_hidden() {
   # objects and refs can be files for git. Without a .git also in the workspace itself.
   mkdir "$w/d"; echo x | tee "$w/d/HEAD" "$w/d/objects" >"$w/d/refs"; p check a
   p create claude b "$R/ws/b"; mv "$w/d"/* "$R/ws/b"; p check b
+  # Linked worktrees, which can be outside of the workspace.
+  mkdir "$g/worktrees/w"; p check a; echo ../.. >"$g/worktrees/w/commondir"; p check a
+  mkdir "$w/1"; mv "$g/worktrees/w" "$w/1/w"; ln -s ../../1/w "$g/worktrees/w"; p check a
 }
 
 # Paths in .git/config: those the agent can write to are reported.

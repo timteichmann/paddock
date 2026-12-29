@@ -567,14 +567,20 @@ impl Instance<'_> {
         let worktree_config = git_worktree_config(&g);
         for d in &worktrees {
             let q = quote_path(d);
-            let elsewhere = match read_untrusted(&d.join("commondir"), MAX_SMALL) {
-                Untrusted::Missing => false,
-                Untrusted::Bad => true,
-                Untrusted::Data(b) => trim(&b, |c| *c == b'\n') != b"../..",
+            // Without it, git takes the directory itself.
+            let dir = match read_untrusted(&d.join("commondir"), MAX_SMALL) {
+                Untrusted::Missing => Some("is missing"),
+                Untrusted::Data(b) if trim(&b, |c| *c == b'\n') == b"../.." => {
+                    // Through a symlink, that is another directory too.
+                    let real = |p: &Path| fs::canonicalize(p).ok();
+                    (real(&d.join("../..")) != real(&g)).then_some("names another directory")
+                }
+                _ => Some("names another directory"),
             };
-            if elsewhere {
+            if let Some(what) = dir {
                 warn(format!(
-                    "{q}/commondir names another directory; git in that worktree reads config and hooks from there"
+                    "{q}/commondir {what}; git in that worktree reads config and hooks from {}",
+                    if what == "is missing" { "the directory it was in" } else { "there" }
                 ));
             }
             if worktree_config && d.join("config.worktree").exists() {
