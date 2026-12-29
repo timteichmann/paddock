@@ -153,6 +153,8 @@ pub enum Dialog {
     /// All messages, scrolled up by this many lines.
     Messages(u16),
     Ask(Question),
+    /// Typing what the hosts in the log contain; it filters at once.
+    Filter,
     /// All there is to know about a request.
     Request(String),
     /// Removing an instance needs its name typed.
@@ -233,6 +235,8 @@ pub struct App {
     /// Leave once the background command ends.
     pub quitting: bool,
     pub denied_only: bool,
+    /// Part of the hosts that the log shows; empty for all.
+    pub host_filter: String,
     pub pane: Pane,
     /// Selection in the pane, unless that is the log.
     pub pane_state: ListState,
@@ -275,6 +279,7 @@ impl App {
             busy: None,
             quitting: false,
             denied_only: false,
+            host_filter: String::new(),
             pane: Pane::Log,
             pane_state: ListState::default(),
             marked: BTreeSet::new(),
@@ -347,7 +352,11 @@ impl App {
 
     /// Shows `pane`, or the log again if it is shown already.
     fn show(&mut self, pane: Pane) {
-        self.pane = if self.pane == pane { Pane::Log } else { pane };
+        self.show_pane(if self.pane == pane { Pane::Log } else { pane });
+    }
+
+    fn show_pane(&mut self, pane: Pane) {
+        self.pane = pane;
         self.focus = if self.pane == Pane::Log { Focus::Instances } else { Focus::Lower };
         self.marked.clear();
         self.pane_state = ListState::default();
@@ -446,7 +455,11 @@ impl App {
     /// Requests that are shown, with their numbers.
     pub fn shown(&self) -> Vec<&(u64, Access)> {
         let entries = self.log().into_iter().flat_map(|l| &l.entries);
-        entries.filter(|(_, a)| a.denied || !self.denied_only).collect()
+        let shown = |a: &Access| {
+            (a.denied || !self.denied_only)
+                && a.host.to_ascii_lowercase().contains(&self.host_filter)
+        };
+        entries.filter(|(_, a)| shown(a)).collect()
     }
 
     pub fn following(&self) -> bool {
@@ -577,10 +590,16 @@ impl App {
             KeyCode::End if self.focus == Focus::Lower && self.pane == Pane::Log => self.cursor = None,
             KeyCode::End => self.move_by(isize::MAX),
             KeyCode::Char('d') if self.pane == Pane::Log => self.denied_only = !self.denied_only,
+            KeyCode::Char('/') => {
+                self.show_pane(Pane::Log);
+                self.focus = Focus::Lower;
+                self.dialog = Some(Dialog::Filter);
+            }
             KeyCode::Char('h') => self.show(Pane::Blocked),
             KeyCode::Char('l') => self.show(Pane::Allowlist),
             KeyCode::Char('p') => self.show(Pane::Packages),
             KeyCode::Char('t') => self.show(Pane::Settings),
+            KeyCode::Esc if self.pane == Pane::Log => self.host_filter.clear(),
             KeyCode::Esc => self.show(Pane::Log),
             KeyCode::Char('a') => match self.pane {
                 Pane::Log => self.ask_allow(),
@@ -697,6 +716,15 @@ impl App {
                 self.dialog = Some(Dialog::Messages(n.saturating_sub(1)));
             }
             (Dialog::Ask(q), key) => return self.question_key(q, key),
+            (Dialog::Filter, KeyCode::Enter) => {}
+            (Dialog::Filter, key) => {
+                if edit(&mut self.host_filter, key) {
+                    self.host_filter.make_ascii_lowercase();
+                    self.dialog = Some(Dialog::Filter);
+                } else {
+                    self.host_filter.clear();
+                }
+            }
             (Dialog::Request(_), KeyCode::Char('a')) => self.ask_allow(),
             (Dialog::Create, key) => {
                 let form = self.form.as_mut()?;
@@ -1295,6 +1323,26 @@ pub mod tests {
         press(&mut a, &" ".repeat(MAX_ALLOW + 1));
         press(&mut a, "a");
         assert!(a.dialog.is_none() && a.messages.last().unwrap().contains("at most"));
+    }
+
+    #[test]
+    fn filter_the_log() {
+        let mut a = app();
+        for host in ["a.org", "b.org", "x.B.org"] {
+            a.add_access("api", access(&format!("CONNECT {host} 443 TCP_DENIED 403")));
+        }
+        press(&mut a, "p/B.q");
+        assert_eq!((a.pane, a.shown().len()), (Pane::Log, 0));
+        a.key(KeyCode::Backspace.into());
+        assert_eq!((a.host_filter.as_str(), a.shown().len()), ("b.", 2));
+        // Enter keeps it, and Esc takes it back, also later.
+        press(&mut a, "\n^");
+        assert_eq!((a.dialog.clone(), a.log_position(), a.shown().len()), (None, Some(0), 2));
+        a.key(KeyCode::Esc.into());
+        assert_eq!((a.shown().len(), a.log_position()), (3, Some(1)));
+        press(&mut a, "/b");
+        a.key(KeyCode::Esc.into());
+        assert_eq!((a.dialog.clone(), a.shown().len()), (None, 3));
     }
 
     #[test]

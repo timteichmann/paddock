@@ -32,7 +32,7 @@ In the log:
 a            allow the host of the selected denied request
              (of the last one if none is selected)
 Enter        details of the selected request
-d  denied requests only        End  follow the log again
+/  filter by host     d  denied only     End  follow the log again
 h            blocked hosts, once each: Space marks, a allows them
 
 m  messages  q  quit; instances keep running
@@ -143,7 +143,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         message_pane(f, app, bottom);
     }
     status(f, app, keys);
-    if let Some(d) = app.dialog.take() {
+    // The filter is typed in the title of the log.
+    if app.dialog == Some(Dialog::Filter) {
+        app.targets.clear();
+    } else if let Some(d) = app.dialog.take() {
         app.targets.clear();
         dialog(f, app, &d);
         app.dialog = Some(d);
@@ -246,6 +249,11 @@ fn proxy_log(f: &mut Frame, app: &mut App, area: Rect) {
     let mut title = format!(" proxy log {name} ");
     if app.denied_only {
         title.push_str("- denied only ");
+    }
+    if app.dialog == Some(Dialog::Filter) {
+        title.push_str(&format!("- hosts with: {}_ - Enter keep, Esc all ", app.host_filter));
+    } else if !app.host_filter.is_empty() {
+        title.push_str(&format!("- hosts with: {} - Esc all ", app.host_filter));
     }
     if !app.following() {
         title.push_str("- End to follow ");
@@ -407,6 +415,7 @@ fn dialog(f: &mut Frame, app: &mut App, d: &Dialog) {
             (" new instance ".into(), plain(&format!("{text}\n{hint}\n{error}\n{keys}")))
         }
         Dialog::Help => (" keys ".into(), plain(HELP)),
+        Dialog::Filter => return,
         Dialog::Request(text) => (" request ".into(), plain(text)),
         Dialog::Ask(q) => {
             let choices = q.choices.iter().map(|(k, what, _)| format!("{k}  {what}"));
@@ -642,6 +651,15 @@ mod tests {
     }
 
     #[test]
+    fn log_filter() {
+        let mut a = app();
+        a.add_access("api", access("CONNECT x.org 443 TCP_DENIED 403"));
+        press(&mut a, "/y");
+        let s = screen(&mut a, 90, 20);
+        assert!(s.contains("hosts with: y_ ") && s.contains("no requests"), "{s}");
+    }
+
+    #[test]
     fn denied_column() {
         let mut a = app();
         assert!(!screen(&mut a, 90, 20).contains("DENIED"));
@@ -720,8 +738,8 @@ mod tests {
     fn small_screens_and_all_dialogs() {
         for (w, h) in [(1, 1), (10, 5), (40, 10), (200, 60)] {
             for keys in [
-                "", "?", "m", "x", "a", "h", "h a", "\t^\n", "Y", "r", "D", "l", "la", "p", "pa",
-                "p-", "t", "t ", "n", "q", "\n",
+                "", "?", "m", "x", "a", "h", "h a", "/", "/ex", "\t^\n", "Y", "r", "D", "l", "la",
+                "p", "pa", "p-", "t", "t ", "n", "q", "\n",
             ] {
                 let mut a = app();
                 a.tools = vec![Tool { name: "claude".into(), settings: vec![] }];
