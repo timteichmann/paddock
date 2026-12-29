@@ -5,7 +5,7 @@
 tests/podman-stub: no Podman, network or images needed. Works in a temporary
 directory with its own $HOME.
 
-  tests/tui.py
+  tests/tui.py [main]
 """
 import base64, fcntl, os, pty, re, select, signal, struct, subprocess, sys, tempfile, termios, time
 from pathlib import Path
@@ -24,14 +24,17 @@ def check(what, ok, detail=""):
 
 
 class Tui:
-    def __init__(self, env, *args):
+    def __init__(self, env, *args, columns=100):
         self.out = b""
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             # Ignored in background jobs of a shell, which sessions would inherit.
             signal.signal(signal.SIGINT, signal.SIG_DFL)
             os.execve(PADDOCK, [PADDOCK, *args], env)
-        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+        self.resize(columns)
+
+    def resize(self, columns):
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, columns, 0, 0))
 
     def until(self, cond, timeout=5):
         """Reads output until cond() holds."""
@@ -85,7 +88,8 @@ class Tui:
         return status[0] if status else None
 
 
-def main(tmp):
+def setup(tmp):
+    """The stub, a tool "sh" and its instance "a"."""
     r = Path(tmp).resolve()
     stub, cfg = r / "stub", r / "home/.config/paddock"
     for d in ("bin", "home", "stub/img", "home/.config/paddock/tools/sh"):
@@ -131,6 +135,11 @@ done
     line = "paddock-access 2026-01-01T00:00:01+0000 10.89.1.2 CONNECT {} 443 {} 1\n"
     (stub / "access").write_text(line.format("fine.org", "TCP_TUNNEL") + line.format("blocked.org", "TCP_DENIED"))
     subprocess.run([PADDOCK, "create", "sh", "a", str(r / "ws")], env=env, check=True, capture_output=True)
+    return r, stub, cfg, env
+
+
+def main(tmp):
+    r, stub, cfg, env = setup(tmp)
     # 100 MB in the home volume, besides the 2.3 GB of the stub's containers.
     (stub / "data/pd-a-home").mkdir(parents=True)
     with open(stub / "data/pd-a-home/f", "wb") as f:
@@ -289,7 +298,9 @@ done
     check("... and restores the terminal", b"\x1b[?1049l" in t.out, t.out)
 
 
-with tempfile.TemporaryDirectory() as tmp:
-    main(tmp)
+tests = {"main": main}
+for name in sys.argv[1:] or tests:
+    with tempfile.TemporaryDirectory() as tmp:
+        tests[name](tmp)
 print(f"\n{failed} failed")
 sys.exit(failed > 0)
