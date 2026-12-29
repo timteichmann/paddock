@@ -24,7 +24,9 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{self, KeyEventKind};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::style::Print;
-use ratatui::crossterm::terminal::{Clear, ClearType, EnterAlternateScreen, enable_raw_mode};
+use ratatui::crossterm::terminal::{
+    Clear, ClearType, EnterAlternateScreen, enable_raw_mode, size as size_of_terminal,
+};
 use ratatui::{DefaultTerminal, Terminal};
 
 use crate::config::Ctx;
@@ -166,6 +168,12 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>, mouse: bool) -> Res<
     let wake = worker::poll(ctx.clone(), &tx);
     let mut logs = Logs::default();
     let mut redraw = true;
+    // crossterm loses keys that arrive together with SIGWINCH, until the next
+    // key. The first poll sets its handler; without it, the loop below looks at
+    // the size.
+    event::poll(Duration::ZERO)?;
+    sys::reset_signal(libc::SIGWINCH);
+    let mut size = None;
     loop {
         signals::check()?;
         while let Ok(e) = events.try_recv() {
@@ -203,6 +211,9 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>, mouse: bool) -> Res<
             rang = Some(Instant::now());
         }
         redraw |= app.animate(SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default());
+        let now = size_of_terminal().ok();
+        redraw |= now != size;
+        size = now;
         if redraw {
             terminal.draw(|f| view::draw(f, &mut app))?;
             redraw = false;

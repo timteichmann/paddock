@@ -5,7 +5,7 @@
 tests/podman-stub: no Podman, network or images needed. Works in a temporary
 directory with its own $HOME.
 
-  tests/tui.py [main] [split] [closed]
+  tests/tui.py [main] [split] [closed] [resized]
 """
 import base64, fcntl, os, pty, re, select, shutil, signal, struct, subprocess, sys, tempfile, termios, time
 from pathlib import Path
@@ -541,7 +541,28 @@ def closed(tmp):
         check(f"closing the terminal ends the TUI while {when}", code == 129, code)
 
 
-tests = {"main": main, "split": split, "closed": closed}
+def resized(tmp):
+    """Keys that arrive together with a new size of the terminal."""
+    r, stub, cfg, env = setup(tmp)
+    (cfg / "config").write_text("mascot=no\n")
+    t = Tui(env, "tui")
+    t.shows("created")
+    lost = 0
+    for i in range(150):
+        # The second time while it still draws for the first.
+        t.resize(200)
+        time.sleep(i % 30 / 10000)
+        t.resize(100)
+        t.keys("/")
+        lost += not t.until(lambda: b"with:" in t.out, 0.5)
+        t.keys("\x1b")
+        t.until(lambda: False, 0.05)
+    check("no key is lost when the terminal is resized", lost == 0, f"{lost} of 150")
+    t.keys("qy")
+    check("... and q quits", t.ends() == 0, t.out)
+
+
+tests = {"main": main, "split": split, "closed": closed, "resized": resized}
 for name in sys.argv[1:] or tests:
     if name == "split" and not shutil.which("tmux"):
         print("  SKIP the split, as tmux is not installed")

@@ -61,6 +61,12 @@ pub fn is_ignored(sig: i32) -> bool {
     }
 }
 
+/// Takes back the handler of signal `sig`.
+pub fn reset_signal(sig: i32) {
+    // SAFETY: SIG_DFL installs no handler.
+    unsafe { libc::signal(sig, libc::SIG_DFL) };
+}
+
 /// Ignores signal `sig`, also in commands started from now on.
 pub fn ignore_signal(sig: i32) {
     // SAFETY: SIG_IGN installs no handler.
