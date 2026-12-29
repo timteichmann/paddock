@@ -211,7 +211,15 @@ done
 
     t = Tui(env)
     # Not the first line: letters shared with "loading ..." are not drawn again.
-    check("plain paddock opens the TUI", t.shows("paddock create claude web"), t.out)
+    check("plain paddock opens the TUI", t.shows("asks for the directory"), t.out)
+    t.keys("n")
+    check("n asks for a new instance", t.shows("< sh >"), t.out)
+    t.keys("\x7f" * 40 + "new\r" + "\x7f" * 200 + "~/new ws\rb.org\r\r\r")
+    check("... and shows what it does", t.shows("domains: b.org"), t.out)
+    t.keys("y")
+    check("... and creates it", t.until(lambda: (cfg / "instances/new/workspace").exists())
+          and (cfg / "instances/new/workspace").read_text() == f"{r}/home/new ws\n", t.out)
+    check("... and lists it", t.shows("~/new ws"), t.out)
     t.out = b""
     os.kill(t.pid, signal.SIGTERM)
     check("SIGTERM ends it", t.ends() == 143, t.out)

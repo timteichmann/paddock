@@ -10,6 +10,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Cell, Clear, List, ListItem, Paragraph, Row, Table, Wrap};
 
 use super::app::{App, Dialog, Focus, Pane};
+use super::form::LABELS;
 use super::mascot;
 use crate::config::Summary;
 use crate::proxy::Access;
@@ -23,6 +24,7 @@ Y            attach with --yolo: the tool does not ask
 b  shell     c  check the workspace before using git on the host
 s  start     x  stop
 r  recreate  D  remove the instance, with its login
+n            new instance
 
 l p t        allowlist, packages, settings of the tool; Esc for the log
              a adds, - removes, Space turns a setting on or off
@@ -44,8 +46,8 @@ const WELCOME: &str = "\
 No instances yet. An instance runs a coding agent in its own container: it sees
 one directory of yours and reaches only the domains you allow. To make one:
 
-  paddock build claude                    once, builds the images
-  paddock create claude web ~/src/web     an instance 'web' for that directory
+  paddock build claude    in a shell, once: builds the images
+  n                       here: asks for the directory and the domains
 
 It then shows up here, and Enter starts the agent in it. 'paddock doctor' checks
 that this host has what paddock needs.";
@@ -302,10 +304,10 @@ fn status(f: &mut Frame, app: &App, area: Rect) {
     let line = match &app.busy {
         Some(b) if app.quitting => Line::from(format!("quitting when '{b}' is done")).yellow(),
         Some(b) => Line::from(format!("running '{b}' ...")).yellow(),
-        None => Line::from(
-            "Enter attach  s start  x stop  a allow  l allowlist  p packages  ? keys  q quit",
-        )
-        .dim(),
+        None => {
+            Line::from("Enter attach  s start  x stop  a allow  l allowlist  n new  ? keys  q quit")
+                .dim()
+        }
     };
     f.render_widget(line, area);
 }
@@ -318,6 +320,23 @@ fn dialog(f: &mut Frame, app: &App, d: &Dialog) {
             let b = block(" messages - Up/Down to scroll, any other key closes ".into(), true);
             f.render_widget(message_text(app, screen, *up).block(b), screen);
             return;
+        }
+        Dialog::Create => {
+            let Some(form) = &app.form else {
+                return;
+            };
+            let mut text = String::new();
+            for (i, (label, value)) in LABELS.iter().zip(&form.fields).enumerate() {
+                let focused = i == form.focus;
+                let (mark, end) = if focused { ('>', "_") } else { (' ', "") };
+                let value = if i == 0 { format!("< {value} >") } else { format!("{value}{end}") };
+                text.push_str(&format!("{mark} {label:<10} {value}\n"));
+            }
+            let last = form.focus + 1 == LABELS.len();
+            let enter = if last { "create" } else { "next" };
+            let (hint, error) = (form.hint(&app.tools), &form.error);
+            let keys = format!("Enter  {enter}     Up/Down  other field     Esc  close");
+            (" new instance ".into(), format!("{text}\n{hint}\n{error}\n{keys}"))
         }
         Dialog::Help => (" keys ".into(), HELP.to_string()),
         Dialog::Ask(q) => {
@@ -365,8 +384,10 @@ mod tests {
 
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::crossterm::event::KeyCode;
 
     use super::super::app::tests::{access, app, press};
+    use super::super::form::Tool;
     use super::*;
 
     fn screen(app: &mut App, w: u16, h: u16) -> String {
@@ -417,6 +438,17 @@ mod tests {
         press(&mut a, "t");
         let s = screen(&mut a, 90, 20);
         assert!(s.contains("on   two") && s.contains("off  one"), "{s}");
+        a.tools = vec![Tool { name: "claude".into(), settings: vec!["one".into()] }];
+        press(&mut a, "nweb\n~/web\n\n\n");
+        let s = screen(&mut a, 90, 20);
+        println!("{s}");
+        assert!(s.contains("  Tool       < claude >") && s.contains("  Workspace  ~/web "));
+        assert!(
+            s.contains("> Settings   _")
+                && s.contains("offers: one")
+                && s.contains("Enter  create")
+        );
+        a.key(KeyCode::Esc.into());
         a.rows[0].settings.clear();
         assert!(screen(&mut a, 90, 20).contains("no settings"));
     }
@@ -493,10 +525,11 @@ mod tests {
     fn small_screens_and_all_dialogs() {
         for (w, h) in [(1, 1), (10, 5), (40, 10), (200, 60)] {
             for keys in [
-                "", "?", "m", "x", "a", "Y", "r", "D", "l", "la", "p", "pa", "p-", "t", "t ", "q",
-                "\n",
+                "", "?", "m", "x", "a", "Y", "r", "D", "l", "la", "p", "pa", "p-", "t", "t ", "n",
+                "q", "\n",
             ] {
                 let mut a = app();
+                a.tools = vec![Tool { name: "claude".into(), settings: vec![] }];
                 a.add_access(access("CONNECT example.com 443 TCP_DENIED 403"));
                 press(&mut a, keys);
                 screen(&mut a, w, h);
@@ -505,6 +538,6 @@ mod tests {
         let mut a = App::new();
         assert!(screen(&mut a, 80, 24).contains("loading"));
         a.set_rows(Vec::new());
-        assert!(screen(&mut a, 80, 24).contains("paddock create claude"));
+        assert!(screen(&mut a, 80, 24).contains("paddock build claude"));
     }
 }

@@ -8,6 +8,7 @@
 //! warnings do not end up in the middle of the screen.
 
 mod app;
+mod form;
 mod mascot;
 mod view;
 mod worker;
@@ -27,6 +28,7 @@ use crate::config::Ctx;
 use crate::signals;
 use crate::ui::{Fail, Res, err_line};
 use app::{Action, App};
+use form::Place;
 use mascot::Mascot;
 use worker::{Event, Follower};
 
@@ -90,6 +92,10 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>) -> Res<()> {
             std::env::var("COLORTERM").is_ok_and(|c| matches!(c.as_str(), "truecolor" | "24bit"));
         app.mascot = Some(Mascot::new(truecolor));
     }
+    app.place = Place {
+        home: ctx.home.display().to_string(),
+        dir: std::env::current_dir().unwrap_or_default().display().to_string(),
+    };
     let wake = worker::poll(ctx, &tx);
     let mut log = Log::default();
     let mut redraw = true;
@@ -98,7 +104,8 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>) -> Res<()> {
         while let Ok(e) = events.try_recv() {
             redraw = true;
             match e {
-                Event::Instances(rows) => {
+                Event::Instances(rows, tools) => {
+                    app.tools = tools;
                     app.set_rows(rows);
                     // The proxy still runs, so it was restarted meanwhile.
                     if log.ended && app.row().is_some_and(|r| r.proxy == "running") {
@@ -111,12 +118,7 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>) -> Res<()> {
                 Event::Log(..) | Event::LogEnded(_) => {}
                 Event::Output(l) => app.message(l),
                 Event::Done(ok) => {
-                    // `check` fails when it warns, which says enough.
-                    let failed = |b: &String| !ok && !b.starts_with("paddock check ");
-                    if let Some(b) = app.busy.take().filter(failed) {
-                        app.message(format!("error: '{b}' failed"));
-                    }
-                    if app.quitting {
+                    if app.finished(ok) {
                         return Ok(());
                     }
                     wake.iter().for_each(|w| w.send(()).unwrap_or_default());

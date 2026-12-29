@@ -10,6 +10,7 @@ use std::time::Duration;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::{ListState, TableState};
 
+use super::form::{Form, Outcome, Place, Tool};
 use super::mascot::{Mascot, Pose};
 use crate::config::Summary;
 use crate::domains::covering;
@@ -20,6 +21,8 @@ use crate::validate::{check_package, normalize_domain};
 /// Requests kept of a proxy log.
 const MAX_LOG: usize = 2000;
 const MAX_MESSAGES: usize = 500;
+/// Title of the question whether to create an instance.
+const CREATE: &str = "create";
 
 pub struct Row {
     pub summary: Summary,
@@ -61,6 +64,8 @@ pub enum Pane {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Dialog {
     Help,
+    /// The form for a new instance, `App::form`.
+    Create,
     /// All messages, scrolled up by this many lines.
     Messages(u16),
     Ask(Question),
@@ -106,6 +111,11 @@ pub struct App {
     pub loaded: bool,
     pub focus: Focus,
     pub dialog: Option<Dialog>,
+    /// Kept until the instance is created, so that nothing is typed twice.
+    pub form: Option<Form>,
+    /// Tools an instance can be created with.
+    pub tools: Vec<Tool>,
+    pub place: Place,
     pub messages: Vec<String>,
     /// The command that runs in the background.
     pub busy: Option<String>,
@@ -127,6 +137,8 @@ pub struct App {
     /// Name of the selected instance, which stays selected when others come
     /// and go.
     selected: Option<String>,
+    /// A new instance, selected once it is listed.
+    select_next: Option<String>,
 }
 
 impl App {
@@ -137,6 +149,9 @@ impl App {
             loaded: false,
             focus: Focus::Instances,
             dialog: None,
+            form: None,
+            tools: Vec::new(),
+            place: Place::default(),
             messages: Vec::new(),
             busy: None,
             quitting: false,
@@ -151,6 +166,7 @@ impl App {
             next_entry: 0,
             cursor: None,
             selected: None,
+            select_next: None,
         }
     }
 
@@ -163,6 +179,11 @@ impl App {
         let old = self.table.selected().unwrap_or(0);
         self.rows = rows;
         self.loaded = true;
+        let new = |n: &mut String| self.rows.iter().position(|r| r.summary.name == *n);
+        if let Some(i) = self.select_next.as_mut().and_then(new) {
+            self.select_next = None;
+            self.select(i);
+        }
         if self.row().is_none() {
             self.selected = None;
             self.select(old);
@@ -285,6 +306,7 @@ impl App {
                 let text = "Quit paddock? Instances keep running.".into();
                 self.ask("quit", text, "quit", Action::Quit);
             }
+            KeyCode::Char('n') => self.open_form(),
             KeyCode::Char('?') => self.dialog = Some(Dialog::Help),
             KeyCode::Char('m') => self.dialog = Some(Dialog::Messages(0)),
             KeyCode::Tab | KeyCode::BackTab => {
@@ -418,6 +440,18 @@ impl App {
                 let action = q.choices.into_iter().find(|(k, ..)| *k == c)?.2;
                 return self.perform(action);
             }
+            // Back to the form.
+            (Dialog::Ask(q), KeyCode::Char('n') | KeyCode::Esc) if q.title == CREATE => {
+                self.dialog = Some(Dialog::Create);
+            }
+            (Dialog::Create, key) => {
+                let form = self.form.as_mut()?;
+                match form.key(key, &self.tools) {
+                    Outcome::Close => {}
+                    Outcome::Stay => self.dialog = Some(Dialog::Create),
+                    Outcome::Submit => self.ask_create(),
+                }
+            }
             // Other keys neither answer nor close it.
             (d @ Dialog::Ask(_), key) if !matches!(key, KeyCode::Char('n') | KeyCode::Esc) => {
                 self.dialog = Some(d);
@@ -460,6 +494,44 @@ impl App {
             _ => {}
         }
         None
+    }
+
+    fn open_form(&mut self) {
+        let Some(tool) = self.tools.first() else {
+            if self.loaded {
+                self.message("no tool is built yet; run 'paddock build <tool>' first, e.g. 'paddock build claude'");
+            }
+            return;
+        };
+        self.form.get_or_insert_with(|| Form::new(tool, &self.place));
+        self.dialog = Some(Dialog::Create);
+    }
+
+    fn ask_create(&mut self) {
+        let taken: Vec<&str> = self.rows.iter().map(|r| r.summary.name.as_str()).collect();
+        let arguments = |f: &mut Form| f.arguments(&self.tools, &taken, &self.place);
+        let Some(args) = self.form.as_mut().and_then(arguments) else {
+            self.dialog = Some(Dialog::Create);
+            return;
+        };
+        let mut text = format!("Create the {} instance '{}' for {}?", args[1], args[2], args[3]);
+        for option in &args[4..] {
+            text.push_str(&format!("\n{}", option.trim_start_matches('-').replace('=', ": ")));
+        }
+        self.ask(CREATE, text, "create it", Action::Run(args));
+    }
+
+    /// The background command ended. True if paddock should quit now.
+    pub fn finished(&mut self, ok: bool) -> bool {
+        let command = self.busy.take().unwrap_or_default();
+        if ok && command.starts_with("paddock create ") {
+            self.select_next = self.form.take().map(|f| f.fields[1].trim().into());
+        }
+        // `check` fails when it warns, which says enough.
+        if !ok && !command.starts_with("paddock check ") {
+            self.message(format!("error: '{command}' failed"));
+        }
+        self.quitting
     }
 
     /// Runs a command in the background, one at a time.
@@ -580,7 +652,7 @@ impl App {
 }
 
 /// Types `key` into a text field. False if it closes the dialog.
-fn edit(text: &mut String, key: KeyCode) -> bool {
+pub fn edit(text: &mut String, key: KeyCode) -> bool {
     match key {
         KeyCode::Char(c) if text.len() < 300 => text.push(c),
         KeyCode::Backspace => drop(text.pop()),
@@ -725,6 +797,35 @@ pub mod tests {
         assert_eq!(press(&mut a, "v y"), run(&["settings", "api", "off", "two"]));
         press(&mut a, "t");
         assert_eq!((a.pane, a.focus), (Pane::Log, Focus::Instances));
+    }
+
+    #[test]
+    fn create() {
+        let mut a = app();
+        press(&mut a, "n");
+        assert!(a.dialog.is_none() && a.messages[0].contains("paddock build"));
+        a.tools = vec![Tool { name: "claude".into(), settings: vec![] }];
+        a.place = Place { home: "/home/u".into(), dir: "/home/u/New".into() };
+        press(&mut a, "nwEb\n\n\n\n\n");
+        // Back at the name, with an error.
+        assert_eq!((a.dialog.clone(), a.form.as_ref().unwrap().focus), (Some(Dialog::Create), 1));
+        a.key(KeyCode::Backspace.into());
+        a.key(KeyCode::Backspace.into());
+        // "no" goes back to the form, and closing it keeps the text.
+        press(&mut a, "2\n\n\n\n\nn");
+        a.key(KeyCode::Esc.into());
+        let want = run(&["create", "claude", "w2", "/home/u/New"]);
+        assert_eq!(press(&mut a, "n\ny"), want);
+        assert!(!a.finished(false) && a.form.is_some());
+        assert_eq!(press(&mut a, "n\ny"), want);
+        a.finished(true);
+        assert!(a.form.is_none() && a.name().unwrap() == "api");
+        let rows = || vec![row("api", "running", &[]), row("w2", "created", &[])];
+        a.set_rows(rows());
+        assert_eq!(a.name().unwrap(), "w2");
+        press(&mut a, "^");
+        a.set_rows(rows());
+        assert_eq!(a.name().unwrap(), "api");
     }
 
     #[test]

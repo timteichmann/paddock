@@ -14,13 +14,14 @@ use std::thread;
 use std::time::Duration;
 
 use super::app::{Row, Setting};
+use super::form::Tool;
 use crate::config::{Ctx, Instance};
 use crate::podman;
 use crate::proxy::{Access, Source};
 use crate::ui::{Context, Res};
 
 pub enum Event {
-    Instances(Vec<Row>),
+    Instances(Vec<Row>, Vec<Tool>),
     /// Bytes each instance takes on disk.
     Sizes(HashMap<String, u64>),
     /// A request in the log of follower number .0.
@@ -30,6 +31,12 @@ pub enum Event {
     Output(String),
     /// The running command ended; true if it succeeded.
     Done(bool),
+}
+
+/// Tools whose image is built.
+fn tools(ctx: &Ctx) -> Vec<Tool> {
+    let built = ctx.list_tools().into_iter().filter(|t| ctx.tool_version(t).is_some());
+    built.map(|name| Tool { settings: ctx.list_settings(&name), name }).collect()
 }
 
 /// Settings the tool of `inst` offers, and those that are on.
@@ -99,7 +106,7 @@ pub fn poll(ctx: Arc<Ctx>, tx: &Sender<Event>) -> [Sender<()>; 2] {
         wake
     };
     [
-        every(2, tx.clone(), Box::new(move || Event::Instances(rows(&ctx)))),
+        every(2, tx.clone(), Box::new(move || Event::Instances(rows(&ctx), tools(&ctx)))),
         every(60, tx.clone(), Box::new(|| Event::Sizes(podman::instance_sizes()))),
     ]
 }
