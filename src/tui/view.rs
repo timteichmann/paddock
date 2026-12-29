@@ -26,7 +26,7 @@ b  shell     c  check the workspace before using git on the host
 s  start     x  stop       r  recreate
 n  new       D  remove the instance, with its login
 h  blocked hosts, once each: Space marks, a allows them
-l p t        allowlist, packages, settings of the tool; Esc for the log
+l p t i      allowlist, packages, settings, details; Esc for the log
              a adds, - removes, Space turns a setting on or off
 In the log:
 a  allow the host of the selected denied request, or of the last one
@@ -159,7 +159,7 @@ fn entries(app: &mut App, area: Rect, offset: usize, len: usize, target: fn(usiz
 }
 
 /// Bytes in GB; a dash as long as they are not known.
-fn size(bytes: Option<&u64>) -> String {
+pub fn size(bytes: Option<&u64>) -> String {
     bytes.map_or("-".into(), |&b| format!("{:.1} GB", b as f64 / 1e9))
 }
 
@@ -179,6 +179,7 @@ fn instances(f: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
     let outdated = app.rows.iter().map(|r| r.outdated.join(",").len()).max().unwrap_or(0) as u16;
+    let usage = area.width >= 100;
     let denied = app.rows.iter().any(|r| app.unseen(&r.summary.name) > 0);
     let visible = app.visible();
     let len = visible.len();
@@ -192,6 +193,15 @@ fn instances(f: &mut Frame, app: &mut App, area: Rect) {
             Cell::new(s.packages.to_string()),
             Cell::new(Line::from(size(app.sizes.get(&s.name))).right_aligned()),
         ];
+        if usage {
+            let u = app.usage.get(&s.name);
+            let cpu = u.and_then(|u| u.cpu).map_or("-".into(), |p| format!("{p}%"));
+            // Without the limit.
+            let memory = u.and_then(|u| u.memory.split(" / ").next()).unwrap_or("-");
+            for text in [cpu, memory.to_string()] {
+                cells.push(Cell::new(Line::from(text).right_aligned()));
+            }
+        }
         if denied {
             let n = Some(app.unseen(&s.name)).filter(|n| *n > 0);
             let n = n.map_or(String::new(), |n| n.to_string());
@@ -216,6 +226,10 @@ fn instances(f: &mut Frame, app: &mut App, area: Rect) {
         Constraint::Length(8),
     ];
     let mut header = vec!["NAME", "STATE", "TOOL", "DOMAINS", "PKGS", "    SIZE"];
+    if usage {
+        widths.extend([Constraint::Length(5), Constraint::Length(8)]);
+        header.extend(["  CPU", "  MEMORY"]);
+    }
     if denied {
         widths.push(Constraint::Length(6));
         header.push("DENIED");
@@ -308,6 +322,11 @@ fn pane(f: &mut Frame, app: &mut App, area: Rect) {
                 ])
             });
             ("blocked hosts", "Space marks, a allows", items.collect())
+        }
+        Pane::Details => {
+            let items = app.details().into_iter();
+            let items = items.map(|(what, text)| line(format!("{what:<11}").dim(), &text));
+            ("details", "live", items.collect())
         }
         Pane::Packages => {
             let items = row.packages.iter().map(|p| p.clone().into()).collect();
@@ -499,8 +518,8 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
-    use super::super::app::Action;
     use super::super::app::tests::{access, app, press};
+    use super::super::app::{Action, Usage};
     use super::super::form::Tool;
     use super::*;
 
@@ -693,6 +712,22 @@ mod tests {
     }
 
     #[test]
+    fn usage() {
+        let mut a = app();
+        let usage = Usage { cpu: Some(145), memory: "312.5MB / 4.295GB".into() };
+        a.usage.insert("api".into(), usage);
+        a.cpu_limit = "8".into();
+        a.rows[0].sessions = 2;
+        press(&mut a, "i");
+        let s = screen(&mut a, 120, 20);
+        println!("{s}");
+        assert!(s.contains("  145%   312.5MB  /home") && s.contains("    -         -  /home"));
+        assert!(s.contains("State      running, 2 open sessions"));
+        assert!(s.contains("CPU        145% of a core, limited to 8 cores"));
+        assert!(!screen(&mut a, 90, 20).contains("MEMORY"));
+    }
+
+    #[test]
     fn sizes() {
         assert_eq!([None, Some(&0), Some(&1_960_000_000)].map(size), ["-", "0.0 GB", "2.0 GB"]);
     }
@@ -750,7 +785,7 @@ mod tests {
         for (w, h) in [(1, 1), (10, 5), (40, 10), (200, 60)] {
             for keys in [
                 "", "?", "m", "x", "a", "h", "h a", "/", "/ex", "\t/ex", "\t^\n", "Y", "r", "D",
-                "l", "la", "p", "pa", "p-", "t", "t ", "n", "q", "\n",
+                "l", "la", "p", "pa", "p-", "i", "t", "t ", "n", "q", "\n",
             ] {
                 let mut a = app();
                 a.tools = vec![Tool { name: "claude".into(), settings: vec![] }];

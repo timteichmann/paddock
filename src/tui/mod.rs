@@ -130,6 +130,7 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>, mouse: bool) -> Res<
             std::env::var("COLORTERM").is_ok_and(|c| matches!(c.as_str(), "truecolor" | "24bit"));
         app.mascot = Some(Mascot::new(truecolor));
     }
+    app.cpu_limit = ctx.cfg("agent_cpus").into();
     app.place = Place {
         home: ctx.home.display().to_string(),
         dir: std::env::current_dir().unwrap_or_default().display().to_string(),
@@ -149,6 +150,7 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>, mouse: bool) -> Res<
                     app.set_rows(rows);
                     logs.update(&mut app, &tx);
                 }
+                Event::Usage(usage) => app.usage = usage,
                 Event::Sizes(sizes) => app.sizes = sizes,
                 Event::Log(name, id, a) => {
                     if logs.current(&name, id).is_some() {

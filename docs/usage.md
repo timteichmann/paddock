@@ -39,7 +39,7 @@ lower one follows the proxy log of the selected instance.
 | `n`, `D` | create an instance; remove it (asks for its name) |
 | `a` | allow the host of the selected denied request, or of the last denied one |
 | `h` | show the blocked hosts, once each with the number of requests: `Space` marks some, `a` allows them |
-| `l`, `p`, `t` | show the allowlist, packages or tool settings; `Esc` returns to the log |
+| `l`, `p`, `t`, `i` | show the allowlist, packages, tool settings or details such as the CPU and memory in use; `Esc` returns to the log |
 | `a`, `-`, `Space` | in these lists: add, remove, turn a setting on or off |
 | `/` | show only what contains the text you type: instances by name, tool or workspace, or requests by host, whichever pane is selected. `Esc` shows all again |
 | `o` | sort the instances by name, state or new denied requests |
@@ -53,6 +53,8 @@ lower one follows the proxy log of the selected instance.
   held. `mouse=no` in `~/.config/paddock/config` turns it off.
 - `DENIED` counts the denied requests of an instance since you last selected it.
   With `bell=yes` in the config, the terminal also rings at each new one.
+- `CPU` (100% is one core) and `MEMORY` are shown on terminals wide enough. The CPU
+  limit in the details is that of the config, which applies from the next recreate on.
 - `SIZE` is the image, what the containers wrote and the home volume, counted once a
   minute. Instances of the same tool version share their image.
 - `RECREATE` names what changed since the containers were created: packages, settings

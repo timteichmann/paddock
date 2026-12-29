@@ -11,9 +11,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use super::app::{Row, Setting};
+use super::app::{Row, Setting, Usage};
 use super::form::Tool;
 use crate::config::{Ctx, Instance};
 use crate::podman;
@@ -21,6 +21,8 @@ use crate::proxy::{Access, Source};
 use crate::ui::{Context, Res};
 
 pub enum Event {
+    /// What each running instance uses.
+    Usage(HashMap<String, Usage>),
     Instances(Vec<Row>, Vec<Tool>),
     /// Bytes each instance takes on disk.
     Sizes(HashMap<String, u64>),
@@ -87,11 +89,37 @@ fn rows(ctx: &Ctx) -> Vec<Row> {
     rows
 }
 
-/// Sends the instances every 2 seconds and their sizes, which take longer to
-/// find out, every minute. Both also when their channel in the result gets a
-/// message, until one of the channels closes.
-pub fn poll(ctx: Arc<Ctx>, tx: &Sender<Event>) -> [Sender<()>; 2] {
-    let every = |secs, tx: Sender<Event>, event: Box<dyn Fn() -> Event + Send>| {
+/// CPU time a container had used at some time.
+type Sample = (Instant, u64);
+
+/// What the agent of each running instance uses. `last` holds the CPU times
+/// of the call before; the difference is what is used now.
+fn usage(last: &mut HashMap<String, Sample>) -> HashMap<String, Usage> {
+    let mut samples = HashMap::new();
+    let mut usage = HashMap::new();
+    for (container, s) in podman::stats() {
+        let Some(name) = container.strip_prefix("pd-").and_then(|n| n.strip_suffix("-agent"))
+        else {
+            continue;
+        };
+        let now = Instant::now();
+        // Less than before: it was started again.
+        let cpu = last.get(name).filter(|(_, cpu)| s.cpu >= *cpu).map(|(then, cpu)| {
+            let passed = (now - *then).as_nanos().max(1);
+            (u128::from(s.cpu - cpu) * 100 / passed) as u64
+        });
+        samples.insert(name.to_string(), (now, s.cpu));
+        usage.insert(name.to_string(), Usage { cpu, memory: s.memory });
+    }
+    *last = samples;
+    usage
+}
+
+/// Sends the instances every 2 seconds, their usage every 5, and their sizes,
+/// which take longer to find out, every minute. All also when their channel in
+/// the result gets a message, until one of the channels closes.
+pub fn poll(ctx: Arc<Ctx>, tx: &Sender<Event>) -> [Sender<()>; 3] {
+    let every = |secs, tx: Sender<Event>, mut event: Box<dyn FnMut() -> Event + Send>| {
         let (wake, woken) = channel();
         thread::spawn(move || {
             while tx.send(event()).is_ok() {
@@ -106,7 +134,9 @@ pub fn poll(ctx: Arc<Ctx>, tx: &Sender<Event>) -> [Sender<()>; 2] {
         });
         wake
     };
+    let mut last = HashMap::new();
     [
+        every(5, tx.clone(), Box::new(move || Event::Usage(usage(&mut last)))),
         every(2, tx.clone(), Box::new(move || Event::Instances(rows(&ctx), tools(&ctx)))),
         every(60, tx.clone(), Box::new(|| Event::Sizes(podman::instance_sizes()))),
     ]

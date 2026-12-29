@@ -129,6 +129,14 @@ pub struct Setting {
     pub on: bool,
 }
 
+/// What an instance uses now.
+pub struct Usage {
+    /// Percent of one CPU; None until it was measured twice.
+    pub cpu: Option<u64>,
+    /// Used memory and its limit.
+    pub memory: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Focus {
     Instances,
@@ -145,6 +153,7 @@ pub enum Pane {
     Allowlist,
     Packages,
     Settings,
+    Details,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -247,6 +256,10 @@ pub struct App {
     pub row_filter: String,
     /// Bytes each instance takes on disk, as far as known.
     pub sizes: HashMap<String, u64>,
+    /// Of the running instances.
+    pub usage: HashMap<String, Usage>,
+    /// CPUs an instance may use, from the config; empty for all.
+    pub cpu_limit: String,
     /// False until the instances were listed once.
     pub loaded: bool,
     pub focus: Focus,
@@ -298,6 +311,8 @@ impl App {
             order: Order::Name,
             row_filter: String::new(),
             sizes: HashMap::new(),
+            usage: HashMap::new(),
+            cpu_limit: String::new(),
             loaded: false,
             focus: Focus::Instances,
             dialog: None,
@@ -360,6 +375,42 @@ impl App {
         self.rows.iter().filter(shown).collect()
     }
 
+    /// The selected instance in words: what, and how it is.
+    pub fn details(&self) -> Vec<(&'static str, String)> {
+        let Some(r) = self.row() else {
+            return Vec::new();
+        };
+        let (s, usage) = (&r.summary, self.usage.get(&r.summary.name));
+        let list = |l: Vec<&str>| if l.is_empty() { "none".into() } else { l.join(" ") };
+        let sessions = match r.sessions {
+            1 => "1 open session".into(),
+            n => format!("{n} open sessions"),
+        };
+        let limit = match self.cpu_limit.as_str() {
+            "" => String::new(),
+            n => format!(", limited to {n} cores"),
+        };
+        let cpu = usage.and_then(|u| u.cpu).map(|p| format!("{p}% of a core{limit}"));
+        let recreate = match r.outdated.as_slice() {
+            [] => "not needed".into(),
+            l => format!("needed for the changed {}", l.join(", ")),
+        };
+        let on = r.settings.iter().filter(|s| s.on).map(|s| s.name.as_str()).collect();
+        let own = r.allowlist.iter().filter(|(s, _)| *s == Source::Instance).count();
+        vec![
+            ("State", format!("{}, {sessions}", s.state)),
+            ("Tool", s.tool.clone()),
+            ("Workspace", s.workspace.clone()),
+            ("CPU", cpu.unwrap_or("-".into())),
+            ("Memory", usage.map_or("-".into(), |u| u.memory.clone())),
+            ("Disk", super::view::size(self.sizes.get(&s.name))),
+            ("Allowlist", format!("{} entries, {own} of its own", r.allowlist.len())),
+            ("Packages", list(r.packages.iter().map(String::as_str).collect())),
+            ("Settings", list(on)),
+            ("Recreate", recreate),
+        ]
+    }
+
     fn sort(&mut self) {
         let logs = &self.logs;
         let key = |r: &Row| match self.order {
@@ -412,6 +463,7 @@ impl App {
             Pane::Allowlist => r.allowlist.len(),
             Pane::Packages => r.packages.len(),
             Pane::Settings => r.settings.len(),
+            Pane::Details => self.details().len(),
         });
         let i = self.pane_state.selected().unwrap_or(0).saturating_add_signed(by);
         self.pane_state.select(len.checked_sub(1).map(|last| i.min(last)));
@@ -679,6 +731,7 @@ impl App {
             KeyCode::Char('l') => self.show(Pane::Allowlist),
             KeyCode::Char('p') => self.show(Pane::Packages),
             KeyCode::Char('t') => self.show(Pane::Settings),
+            KeyCode::Char('i') => self.show(Pane::Details),
             KeyCode::Esc if self.focus == Focus::Instances && !self.row_filter.is_empty() => {
                 self.row_filter.clear();
                 self.keep_selected();
@@ -694,12 +747,12 @@ impl App {
                     let add = |instance| Dialog::Add { pane, instance, typed, error };
                     self.dialog = self.name().map(add);
                 }
-                Pane::Settings => {}
+                Pane::Settings | Pane::Details => {}
             },
             KeyCode::Char('-') | KeyCode::Delete => match self.pane {
                 Pane::Allowlist => self.remove_domain(),
                 Pane::Packages => self.remove_package(),
-                Pane::Log | Pane::Blocked | Pane::Settings => {}
+                Pane::Log | Pane::Blocked | Pane::Settings | Pane::Details => {}
             },
             KeyCode::Char(' ') if self.pane == Pane::Blocked => self.mark(),
             KeyCode::Char(' ') if self.pane == Pane::Settings => self.toggle_setting(),
