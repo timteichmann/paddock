@@ -153,6 +153,8 @@ pub enum Dialog {
     /// All messages, scrolled up by this many lines.
     Messages(u16),
     Ask(Question),
+    /// All there is to know about a request.
+    Request(String),
     /// Removing an instance needs its name typed.
     Remove {
         name: String,
@@ -505,7 +507,11 @@ impl App {
             },
             Some(Target::Field(i)) => self.form.iter_mut().for_each(|f| f.focus = i),
             // These close with any key, so with any click too.
-            _ if matches!(self.dialog, Some(Dialog::Help | Dialog::Messages(_))) => {
+            _ if matches!(
+                self.dialog,
+                Some(Dialog::Help | Dialog::Messages(_) | Dialog::Request(_))
+            ) =>
+            {
                 self.dialog = None;
             }
             _ if self.dialog.is_some() => {}
@@ -594,6 +600,9 @@ impl App {
             },
             KeyCode::Char(' ') if self.pane == Pane::Blocked => self.mark(),
             KeyCode::Char(' ') if self.pane == Pane::Settings => self.toggle_setting(),
+            KeyCode::Enter if self.focus == Focus::Lower && self.pane == Pane::Log => {
+                self.show_request();
+            }
             KeyCode::Enter => self.ask_about("attach", "Run the tool in", "", &[]),
             KeyCode::Char('Y') => self.ask_yolo(),
             KeyCode::Char('b') => self.ask_about("shell", "Open a shell in", "", &[]),
@@ -688,6 +697,7 @@ impl App {
                 self.dialog = Some(Dialog::Messages(n.saturating_sub(1)));
             }
             (Dialog::Ask(q), key) => return self.question_key(q, key),
+            (Dialog::Request(_), KeyCode::Char('a')) => self.ask_allow(),
             (Dialog::Create, key) => {
                 let form = self.form.as_mut()?;
                 match form.key(key, &self.tools) {
@@ -867,6 +877,39 @@ impl App {
         );
         let args = ["settings", name, to, &s.name].map(String::from);
         self.ask("change a setting", text, &format!("turn it {to}"), Action::Run(args.into()));
+    }
+
+    fn show_request(&mut self) {
+        let shown = self.shown();
+        let entry = self.log_position().and_then(|i| shown.get(i));
+        let (Some((n, a)), Some(row)) = (entry, self.row()) else {
+            return;
+        };
+        let (n, b) = (*n, Blocked::new(a));
+        let domains = row.domains();
+        let by = covering(&domains, &b.host);
+        let by = row.allowlist.iter().find(|(_, d)| Some(d.as_str()) == by);
+        let by = by.map(|(source, d)| format!("{d} ({})", source.name()));
+        let end = match (a.denied, b.problem(), &by) {
+            (false, ..) => "Esc  close".into(),
+            (true, Some(p), _) => format!("The host {p}.\n\nEsc  close"),
+            (true, None, Some(_)) => "It may have been denied before the allowlist had this entry, or because the name resolves to a private address.\n\nEsc  close".into(),
+            (true, None, None) => "a    allow the host\nEsc  close".into(),
+        };
+        let text = format!(
+            "Time       {}\nRequest    {} {}:{}\nResult     {}\nSquid      {} {}\nAllowlist  {}\n\n{end}",
+            a.time,
+            a.method,
+            a.host,
+            a.port,
+            if a.denied { "denied" } else { "allowed" },
+            a.code,
+            a.status,
+            by.as_deref().unwrap_or("has no entry for this host"),
+        );
+        // It stays selected while others come in.
+        self.cursor = Some(n);
+        self.dialog = Some(Dialog::Request(text));
     }
 
     /// Asks whether to allow the host of the selected request; while
@@ -1252,6 +1295,29 @@ pub mod tests {
         press(&mut a, &" ".repeat(MAX_ALLOW + 1));
         press(&mut a, "a");
         assert!(a.dialog.is_none() && a.messages.last().unwrap().contains("at most"));
+    }
+
+    #[test]
+    fn request_details() {
+        let details = |a: &mut App, line: &str| {
+            a.add_access("api", access(line));
+            press(a, "v\n");
+            match &a.dialog {
+                Some(Dialog::Request(text)) => text.clone(),
+                d => panic!("{d:?}"),
+            }
+        };
+        let mut a = app();
+        press(&mut a, "\t\n");
+        assert_eq!(a.dialog, None);
+        let text = details(&mut a, "CONNECT x.ok.org 443 TCP_TUNNEL 200");
+        assert!(text.contains("Allowlist  .ok.org (instance)"), "{text}");
+        press(&mut a, "q");
+        assert_eq!(a.dialog, None);
+        assert!(details(&mut a, "CONNECT x.org 22 TCP_DENIED 403").contains("port 22"));
+        press(&mut a, "q");
+        assert!(details(&mut a, "CONNECT x.org 443 TCP_DENIED 403").contains("has no entry"));
+        assert_eq!(press(&mut a, "ay"), run(&["domains", "api", "add", "x.org"]));
     }
 
     #[test]

@@ -31,13 +31,13 @@ l p t        allowlist, packages, settings of the tool; Esc for the log
 In the log:
 a            allow the host of the selected denied request
              (of the last one if none is selected)
+Enter        details of the selected request
 d  denied requests only        End  follow the log again
 h            blocked hosts, once each: Space marks, a allows them
 
 m  messages  q  quit; instances keep running
 Mouse        click selects, answers or presses a key of the last line;
              hold Shift to mark text
-
 Actions ask first: y or n, or Up/Down and Enter. Esc is no.";
 
 /// Shown below the mascot.
@@ -407,6 +407,7 @@ fn dialog(f: &mut Frame, app: &mut App, d: &Dialog) {
             (" new instance ".into(), plain(&format!("{text}\n{hint}\n{error}\n{keys}")))
         }
         Dialog::Help => (" keys ".into(), plain(HELP)),
+        Dialog::Request(text) => (" request ".into(), plain(text)),
         Dialog::Ask(q) => {
             let choices = q.choices.iter().map(|(k, what, _)| format!("{k}  {what}"));
             let choices = choices.chain(["n  no".into()]).enumerate().map(|(i, l)| {
@@ -459,6 +460,7 @@ fn dialog(f: &mut Frame, app: &mut App, d: &Dialog) {
             Dialog::Ask(q) => i.checked_sub(texts.len() - q.choices.len() - 1).map(Target::Answer),
             Dialog::Create if i < LABELS.len() => Some(Target::Field(i)),
             Dialog::Help => None,
+            Dialog::Request(_) if text.starts_with("a  ") => Some(Target::Key(KeyCode::Char('a'))),
             _ if text.starts_with("Enter  ") => Some(Target::Key(KeyCode::Enter)),
             _ if text.starts_with("Esc  ") => Some(Target::Key(KeyCode::Esc)),
             _ => None,
@@ -553,6 +555,9 @@ mod tests {
         assert_eq!((a.table.selected(), a.focus), (Some(1), Focus::Instances));
         click(&mut a, "api ");
         click(&mut a, "h43.org");
+        press(&mut a, "\n");
+        click(&mut a, "a    allow the host");
+        a.key(KeyCode::Esc.into());
         click(&mut a, "a allow");
         // Only the answers can be clicked now, not what is around them.
         assert_eq!((click(&mut a, "Let 'api'"), click(&mut a, "web ")), (None, None));
@@ -715,8 +720,8 @@ mod tests {
     fn small_screens_and_all_dialogs() {
         for (w, h) in [(1, 1), (10, 5), (40, 10), (200, 60)] {
             for keys in [
-                "", "?", "m", "x", "a", "h", "h a", "Y", "r", "D", "l", "la", "p", "pa", "p-", "t",
-                "t ", "n", "q", "\n",
+                "", "?", "m", "x", "a", "h", "h a", "\t^\n", "Y", "r", "D", "l", "la", "p", "pa",
+                "p-", "t", "t ", "n", "q", "\n",
             ] {
                 let mut a = app();
                 a.tools = vec![Tool { name: "claude".into(), settings: vec![] }];
