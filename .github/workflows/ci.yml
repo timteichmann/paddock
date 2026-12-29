@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: shellcheck install.sh completions/paddock.bash tests/*.sh tests/podman-stub
+      - run: shellcheck install.sh packaging/bump-version.sh completions/paddock.bash tests/*.sh tests/podman-stub
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo clippy --locked --all-targets --no-default-features -- -D warnings

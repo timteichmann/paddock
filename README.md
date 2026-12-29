@@ -518,7 +518,7 @@ Code `.claude/` and `.mcp.json`.
 
 ```bash
 cargo fmt --check && cargo clippy --all-targets && cargo test
-shellcheck install.sh completions/paddock.bash tests/*.sh tests/podman-stub
+shellcheck install.sh packaging/bump-version.sh completions/paddock.bash tests/*.sh tests/podman-stub
 cargo build --release        # the scripts below test target/release/paddock
 tests/scenarios.sh           # commands against a fake podman, in seconds
 tests/tui.py                 # the TUI on a pseudo-terminal, against the same stub
@@ -550,6 +550,13 @@ passed through). `arch-pkg` copies the checkout, runs `makepkg` in
 plus extra checks, and cleans up. Overrides: `PD_TEST_DENIED` (domain toggled in
 test 5, default `example.com`), `PD_TEST_DOMAIN2` (default `example.org`),
 `PD_TEST_PUBLIC_DNS=0` (skip the nip.io private-IP check), `PD_TEST_KEEP=1`.
+
+## Versions
+
+The version `x.y.z` is in `Cargo.toml`. After each merge to `main`, GitHub Actions
+(`.github/workflows/version.yml`) raises `z` and pushes a commit "Version x.y.z". For
+a new `x` or `y`, change the version in `Cargo.toml` and run `cargo check`, which
+updates `Cargo.lock`; a merge that changes the version is left as it is.
 
 ## Known limitations
 
