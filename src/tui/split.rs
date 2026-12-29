@@ -6,15 +6,13 @@
 //! the agent prints.
 
 use std::ffi::{OsStr, OsString};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use ratatui::crossterm::terminal;
 
 use crate::config::Ctx;
-use crate::fsutil::{overlap, resolve};
 use crate::ui::Res;
-use crate::workspace::tmux_dirs;
 
 /// The oldest tmux that understands share/tmux.conf.
 const TMUX: (u32, u32) = (3, 2);
@@ -111,29 +109,21 @@ fn have_tmux(path: &OsStr) -> bool {
     out.is_ok_and(|o| version(&String::from_utf8_lossy(&o.stdout)) >= Some(TMUX))
 }
 
-/// The arguments that give this tmux a socket of its own: in the runtime dir,
-/// which is never in a workspace, else in tmux's own directory. None if that is
-/// in workspace `ws`: the agent could use the socket to type into the host's
-/// shell.
-fn socket(ws: &Path) -> Res<Option<[OsString; 2]>> {
+/// The arguments that give this tmux a socket of its own: in the runtime dir, else
+/// in tmux's own directory. Neither can be in a workspace, see
+/// `check_workspace_path`: the agent could use it to type into the host's shell.
+fn socket() -> [OsString; 2] {
     let name = format!("paddock-{}", std::process::id());
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
-    let (dirs, args) = match runtime.filter(|d| d.is_absolute() && d.is_dir()) {
-        Some(d) => (vec![d.clone()], ["-S".into(), d.join(name).into()]),
-        None => (tmux_dirs(), ["-L".into(), name.into()]),
-    };
-    for d in dirs {
-        if overlap(ws, &resolve(&d)?) {
-            warn!("no shell of the host: tmux's socket would be in the workspace");
-            return Ok(None);
-        }
+    match runtime.filter(|d| d.is_absolute() && d.is_dir()) {
+        Some(d) => ["-S".into(), d.join(name).into()],
+        None => ["-L".into(), name.into()],
     }
-    Ok(Some(args))
 }
 
 /// The command that runs `paddock <args>` in tmux, with a shell of the host
 /// next to it while the terminal is wide enough. None if `args` is not an
-/// attach, split_width is empty, tmux is missing or its socket is not safe.
+/// attach, split_width is empty or tmux is missing.
 pub fn command(ctx: &Ctx, args: &[&str]) -> Res<Option<Command>> {
     let ["attach", name, ..] = args else { return Ok(None) };
     let Ok(width) = ctx.cfg("split_width").parse::<u16>() else { return Ok(None) };
@@ -143,7 +133,6 @@ pub fn command(ctx: &Ctx, args: &[&str]) -> Res<Option<Command>> {
         return Ok(None);
     }
     let ws = ctx.existing_instance(name)?.verify_workspace()?;
-    let Some(socket) = socket(&ws)? else { return Ok(None) };
     let exe = std::env::current_exe()?;
     let script = |text: &str| {
         let words = ["sh", "-c", text, "sh", &exe.to_string_lossy(), name];
@@ -153,7 +142,7 @@ pub fn command(ctx: &Ctx, args: &[&str]) -> Res<Option<Command>> {
     let mut c = Command::new("tmux");
     // A server of its own, also inside another tmux.
     c.env("PATH", path).env_remove("TMUX").env_remove("TMUX_PANE");
-    c.args(socket).arg("-f").arg(config);
+    c.args(socket()).arg("-f").arg(config);
     // The panes start in tmux's directory. Not with -c, which expands formats.
     c.current_dir(ws);
     c.args(["start-server", ";", "set", "-g", "@paddock_width", &width.to_string(), ";"]);

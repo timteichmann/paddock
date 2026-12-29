@@ -50,6 +50,9 @@ $ paddock create claude c ROOT/ws/a
 paddock: created claude instance 'c' (workspace ROOT/ws/a). Start it with: paddock start c
 -> 0
 $ paddock start a
+paddock: error: refusing to use ROOT/ws/a: it overlaps ROOT/ws/a/tmux-UID (paddock, its config or data, your runtime dir, tmux's sockets or Podman's storage)
+-> 1
+$ paddock start a
 paddock: error: workspace ROOT/ws/a does not exist
 -> 1
 $ paddock start a
@@ -61,6 +64,18 @@ paddock: error: workspace ROOT/ws/a now resolves to ROOT/ws/a2; to use that, rem
 $ paddock check a
 paddock: error: workspace ROOT/ws/a now resolves to ROOT/ws/a2; to use that, remove the instance and create it again
 -> 1
+$ paddock start a
+paddock: error: refusing to use ROOT/home/.ssh: it is in a hidden directory of $HOME
+-> 1
+$ paddock recreate a
+paddock: error: refusing to use ROOT/home/.ssh: it is in a hidden directory of $HOME
+-> 1
+$ paddock check a
+paddock: error: refusing to use ROOT/home/.ssh: it is in a hidden directory of $HOME
+-> 1
+$ paddock stop a
+paddock: instance 'a' stopped
+-> 0
 $ paddock start b
 paddock: error: instance 'b' has no tool file
 -> 1
@@ -94,6 +109,8 @@ network create -o isolate=true --label paddock.instance=c pd-c-ext
 volume create --label paddock.instance=c pd-c-home 
 create --name pd-c-proxy --label paddock.instance=c --init --stop-timeout 5 --userns=keep-id --user UID:GID --cap-drop=ALL --security-opt=no-new-privileges --memory=256m --cpus=0.5 --pids-limit=256 --hostname pd-c-proxy --network pd-c-int:ip=10.89.1.254 --network pd-c-ext --read-only --tmpfs /tmp:rw\,mode=1777\,size=64m -v ROOT/home/.config/paddock/instances/c/proxy:/etc/paddock:ro localhost/paddock-proxy:latest 
 create --name pd-c-agent --label paddock.instance=c --init --stop-timeout 5 --userns=keep-id --user UID:GID --cap-drop=ALL --security-opt=no-new-privileges --memory=4g --cpus=8 --pids-limit=2048 --label paddock.tool=claude --label paddock.tool-version=2.0.0 --label paddock.packages= --label paddock.settings= --hostname c --network pd-c-int --dns=none --add-host pd-c-proxy:10.89.1.254 -v pd-c-home:/home/agent:U -v ROOT/ws/a:/workspace:bind -v ROOT/ws/a/.claude:/workspace/.claude:ro\,bind --label paddock.protected=.claude -w /workspace -e HOME=/home/agent -e HTTPS_PROXY=http://pd-c-proxy:3128 -e https_proxy=http://pd-c-proxy:3128 -e HTTP_PROXY=http://pd-c-proxy:3128 -e http_proxy=http://pd-c-proxy:3128 -e NO_PROXY=localhost\,127.0.0.1 -e no_proxy=localhost\,127.0.0.1 -e NODE_USE_ENV_PROXY=1 -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 -e DISABLE_AUTOUPDATER=1 -e DISABLE_UPDATES=1 -e DISABLE_ERROR_REPORTING=1 -e DISABLE_FEEDBACK_COMMAND=1 -e CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1 -e ENABLE_CLAUDEAI_MCP_SERVERS=false -e CLAUDE_CODE_DISABLE_ARTIFACT=1 -e CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1 -e PADDOCK_INSTANCE=c -e PADDOCK_TOOL=claude localhost/paddock-claude:2.0.0 sleep infinity 
+stop -t 5 pd-a-agent 
+stop -t 5 pd-a-proxy 
 rm -f -t 5 pd-a-agent 
 rm -f -t 5 pd-a-proxy 
 create --name pd-a-proxy --label paddock.instance=a --init --stop-timeout 5 --userns=keep-id --user UID:GID --cap-drop=ALL --security-opt=no-new-privileges --memory=256m --cpus=0.5 --pids-limit=256 --hostname pd-a-proxy --network pd-a-int:ip=10.89.1.254 --network pd-a-ext --read-only --tmpfs /tmp:rw\,mode=1777\,size=64m -v ROOT/home/.config/paddock/instances/a/proxy:/etc/paddock:ro\,Z localhost/paddock-proxy:latest 

@@ -62,8 +62,10 @@ other tools on a workspace the agent can write to.
 - another instance's workspace (two instances may share the same
   workspace; on SELinux hosts this needs `relabel=z`)
 
-The workspace is checked again before its containers are created or started:
-if it now resolves to a different path, e.g. because a directory in the path
+All but Podman's storage is checked again before the containers are created or
+started, and by `check` and the TUI's attach. So an instance of an older paddock whose
+workspace is no longer allowed does not start: remove it and create it elsewhere.
+Also, if the workspace now resolves to a different path, e.g. because a directory in the path
 was replaced by a symlink, paddock refuses to start. Filesystems mounted below
 the workspace are not visible in the instance. It also refuses if `.git`, or
 another path in the workspace that is mounted on its own, was replaced by a

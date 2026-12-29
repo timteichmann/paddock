@@ -102,8 +102,10 @@ s_workspaces() {
   TMUX_TMPDIR=$R/ws/t p create claude b "$R/ws/t"
   echo >"$R/file"; p create claude b "$R/file"
   p create claude b "$R/ws/x/../b c"; p create claude c "$R/ws/a"
-  mv "$R/ws/a" "$R/ws/a2"; p start a
+  TMUX_TMPDIR=$R/ws/a p start a; mv "$R/ws/a" "$R/ws/a2"; p start a
   ln -s a2 "$R/ws/a"; p start a; p recreate a; p check a
+  echo "$HOME/.ssh" >"$C/instances/a/workspace"; mkdir "$HOME/.ssh"
+  p start a; p recreate a; p check a; p stop a; echo "$R/ws/a" >"$C/instances/a/workspace"
   del "$C/instances/b/tool"; p start b
   echo '../x' >"$C/instances/b/tool"; p recreate b
   del "$R/ws/a"; mv "$R/ws/a2" "$R/ws/a"

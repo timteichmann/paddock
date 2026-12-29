@@ -529,15 +529,18 @@ def split(tmp):
         socket = ["-L", f"paddock-{t.pid}"]
         attached = attach()
         shown = tmux("list-panes", "-F", "#{?@paddock_agent,agent,host}#{?pane_active,*,}")
-        what = "no split if the agent could reach tmux's socket" if want == "" else "works without a runtime dir"
-        check(what, attached and shown == want, shown)
-        t.keys("quit\n")
+        if want:
+            check("works without a runtime dir", attached and shown == want, shown)
+            t.keys("quit\n")
+        else:
+            check("no session if the agent could reach tmux's socket", not attached and shown == "" and b"refusing to use" in t.out, t.out)
         t.shows("Press Enter")
         t.keys("\n")
         t.shows("paddock instances")
         t.keys("qy")
         t.ends()
 
+    env["TMUX_TMPDIR"] = str(r)
     (cfg / "config").write_text("split_width=\n")
     t = Tui(env, "tui", columns=200)
     check("an empty split_width turns it off", attach() and tmux("list-sessions") == "", t.out)
