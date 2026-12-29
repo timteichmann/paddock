@@ -153,8 +153,9 @@ pub enum Dialog {
     /// All messages, scrolled up by this many lines.
     Messages(u16),
     Ask(Question),
-    /// Typing what the hosts in the log contain; it filters at once.
-    Filter,
+    /// Typing what the hosts in the log, or the instances, contain; it filters
+    /// at once.
+    Filter(Focus),
     /// All there is to know about a request.
     Request(String),
     /// Removing an instance needs its name typed.
@@ -216,8 +217,32 @@ pub enum Target {
     Key(KeyCode),
 }
 
+/// Order of the instances.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Order {
+    Name,
+    /// Running ones first.
+    State,
+    /// Those with the most new denied requests first.
+    Denied,
+}
+
+impl Order {
+    pub fn name(self) -> &'static str {
+        match self {
+            Order::Name => "name",
+            Order::State => "state",
+            Order::Denied => "denied",
+        }
+    }
+}
+
 pub struct App {
+    /// In the order they are shown, also those the filter hides.
     pub rows: Vec<Row>,
+    pub order: Order,
+    /// Part of the names, tools or workspaces that are shown; empty for all.
+    pub row_filter: String,
     /// Bytes each instance takes on disk, as far as known.
     pub sizes: HashMap<String, u64>,
     /// False until the instances were listed once.
@@ -268,6 +293,8 @@ impl App {
     pub fn new() -> Self {
         App {
             rows: Vec::new(),
+            order: Order::Name,
+            row_filter: String::new(),
             sizes: HashMap::new(),
             loaded: false,
             focus: Focus::Instances,
@@ -303,30 +330,68 @@ impl App {
     }
 
     pub fn set_rows(&mut self, rows: Vec<Row>) {
-        let old = self.table.selected().unwrap_or(0);
         self.rows = rows;
         self.loaded = true;
+        self.sort();
         self.logs.retain(|n, _| self.rows.iter().any(|r| r.summary.name == *n));
-        let new = |n: &mut String| self.rows.iter().position(|r| r.summary.name == *n);
-        if let Some(i) = self.select_next.as_mut().and_then(new) {
-            self.select_next = None;
-            self.select(i);
+        if let Some(n) =
+            self.select_next.take_if(|n| self.rows.iter().any(|r| r.summary.name == *n))
+        {
+            // It must not be hidden.
+            if !self.visible().iter().any(|r| r.summary.name == n) {
+                self.row_filter.clear();
+            }
+            let i = self.visible().iter().position(|r| r.summary.name == n);
+            self.select(i.unwrap_or(0));
         }
-        if self.row().is_none() {
-            self.selected = None;
+        self.keep_selected();
+    }
+
+    /// Rows the filter lets through.
+    pub fn visible(&self) -> Vec<&Row> {
+        let shown = |r: &&Row| {
+            let s = &r.summary;
+            [&s.name, &s.tool, &s.workspace]
+                .iter()
+                .any(|t| t.to_lowercase().contains(&self.row_filter))
+        };
+        self.rows.iter().filter(shown).collect()
+    }
+
+    fn sort(&mut self) {
+        let logs = &self.logs;
+        let key = |r: &Row| match self.order {
+            Order::Name => 0,
+            Order::State => match r.summary.state.as_str() {
+                "running" => 0,
+                "partial" => 1,
+                _ => 2,
+            },
+            Order::Denied => usize::MAX - logs.get(&r.summary.name).map_or(0, |l| l.unseen),
+        };
+        self.rows
+            .sort_by(|a, b| key(a).cmp(&key(b)).then_with(|| a.summary.name.cmp(&b.summary.name)));
+    }
+
+    /// Selects a row near the last one if that is gone or hidden.
+    fn keep_selected(&mut self) {
+        let old = self.table.selected().unwrap_or(0);
+        self.sync_table();
+        if self.table.selected().is_none() {
             self.select(old);
         }
-        self.sync_table();
         self.sync_pane(0);
     }
 
     fn sync_table(&mut self) {
         let name = self.selected.as_deref();
-        self.table.select(self.rows.iter().position(|r| Some(r.summary.name.as_str()) == name));
+        let i = self.visible().iter().position(|r| Some(r.summary.name.as_str()) == name);
+        self.table.select(i);
     }
 
     fn select(&mut self, i: usize) {
-        let row = self.rows.get(i.min(self.rows.len().saturating_sub(1)));
+        let rows = self.visible();
+        let row = rows.get(i.min(rows.len().saturating_sub(1)));
         let name = row.map(|r| r.summary.name.clone());
         if name != self.selected {
             self.selected = name;
@@ -591,14 +656,29 @@ impl App {
             KeyCode::End => self.move_by(isize::MAX),
             KeyCode::Char('d') if self.pane == Pane::Log => self.denied_only = !self.denied_only,
             KeyCode::Char('/') => {
-                self.show_pane(Pane::Log);
-                self.focus = Focus::Lower;
-                self.dialog = Some(Dialog::Filter);
+                if self.focus == Focus::Lower {
+                    self.show_pane(Pane::Log);
+                    self.focus = Focus::Lower;
+                }
+                self.dialog = Some(Dialog::Filter(self.focus));
+            }
+            KeyCode::Char('o') => {
+                self.order = match self.order {
+                    Order::Name => Order::State,
+                    Order::State => Order::Denied,
+                    Order::Denied => Order::Name,
+                };
+                self.sort();
+                self.sync_table();
             }
             KeyCode::Char('h') => self.show(Pane::Blocked),
             KeyCode::Char('l') => self.show(Pane::Allowlist),
             KeyCode::Char('p') => self.show(Pane::Packages),
             KeyCode::Char('t') => self.show(Pane::Settings),
+            KeyCode::Esc if self.focus == Focus::Instances && !self.row_filter.is_empty() => {
+                self.row_filter.clear();
+                self.keep_selected();
+            }
             KeyCode::Esc if self.pane == Pane::Log => self.host_filter.clear(),
             KeyCode::Esc => self.show(Pane::Log),
             KeyCode::Char('a') => match self.pane {
@@ -716,14 +796,19 @@ impl App {
                 self.dialog = Some(Dialog::Messages(n.saturating_sub(1)));
             }
             (Dialog::Ask(q), key) => return self.question_key(q, key),
-            (Dialog::Filter, KeyCode::Enter) => {}
-            (Dialog::Filter, key) => {
-                if edit(&mut self.host_filter, key) {
-                    self.host_filter.make_ascii_lowercase();
-                    self.dialog = Some(Dialog::Filter);
+            (Dialog::Filter(_), KeyCode::Enter) => {}
+            (Dialog::Filter(of), key) => {
+                let text = match of {
+                    Focus::Instances => &mut self.row_filter,
+                    Focus::Lower => &mut self.host_filter,
+                };
+                if edit(text, key) {
+                    *text = text.to_lowercase();
+                    self.dialog = Some(Dialog::Filter(of));
                 } else {
-                    self.host_filter.clear();
+                    text.clear();
                 }
+                self.keep_selected();
             }
             (Dialog::Request(_), KeyCode::Char('a')) => self.ask_allow(),
             (Dialog::Create, key) => {
@@ -1332,6 +1417,7 @@ pub mod tests {
             a.add_access("api", access(&format!("CONNECT {host} 443 TCP_DENIED 403")));
         }
         press(&mut a, "p/B.q");
+        assert_eq!(a.dialog, Some(Dialog::Filter(Focus::Lower)));
         assert_eq!((a.pane, a.shown().len()), (Pane::Log, 0));
         a.key(KeyCode::Backspace.into());
         assert_eq!((a.host_filter.as_str(), a.shown().len()), ("b.", 2));
@@ -1343,6 +1429,40 @@ pub mod tests {
         press(&mut a, "/b");
         a.key(KeyCode::Esc.into());
         assert_eq!((a.dialog.clone(), a.shown().len()), (None, 3));
+    }
+
+    #[test]
+    fn filter_and_sort_the_instances() {
+        let names = |a: &App| -> String {
+            a.visible().iter().map(|r| r.summary.name.as_str()).collect::<Vec<_>>().join(" ")
+        };
+        let mut a = app();
+        let rows = || {
+            vec![row("api", "created", &[]), row("db", "running", &[]), row("web", "running", &[])]
+        };
+        a.set_rows(rows());
+        assert_eq!((names(&a).as_str(), a.name().unwrap().as_str()), ("api db web", "api"));
+        press(&mut a, "o");
+        assert_eq!((names(&a).as_str(), a.table.selected()), ("db web api", Some(2)));
+        a.add_access("web", access("CONNECT x.org 443 TCP_DENIED 403"));
+        press(&mut a, "o");
+        a.set_rows(rows());
+        assert_eq!((names(&a).as_str(), a.name().unwrap().as_str()), ("web api db", "api"));
+        // Another one is selected when the filter hides it.
+        press(&mut a, "/SRC/D");
+        assert_eq!((names(&a).as_str(), a.name().unwrap().as_str()), ("db", "db"));
+        press(&mut a, "x");
+        assert_eq!((names(&a).as_str(), a.name()), ("", None));
+        a.set_rows(rows());
+        assert_eq!(press(&mut a, "\nx\n"), None);
+        a.key(KeyCode::Esc.into());
+        assert_eq!(names(&a), "web api db");
+        assert_eq!(a.name().as_deref(), Some("web"));
+        // A new instance is never hidden.
+        press(&mut a, "o/web\n");
+        a.select_next = Some("db".into());
+        a.set_rows(rows());
+        assert_eq!((names(&a).as_str(), a.name().unwrap().as_str()), ("api db web", "db"));
     }
 
     #[test]

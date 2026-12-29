@@ -10,7 +10,7 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Cell, Clear, List, ListItem, Paragraph, Row, Table, Wrap};
 
-use super::app::{App, Dialog, Focus, Pane, Target};
+use super::app::{App, Dialog, Focus, Order, Pane, Target};
 use super::form::LABELS;
 use super::mascot;
 use crate::config::Summary;
@@ -19,22 +19,19 @@ use crate::proxy::Access;
 const HELP: &str = "\
 Tab          switch between the instances and the pane below
 Up/Down j/k  select; also PgUp, PgDn, Home, End
-Enter        attach: run the tool in the instance
-Y            attach with --yolo: the tool does not ask
+/  filter the instances    o  sort them by name, state or denied
+Enter  attach: run the tool in the instance
+Y  attach with --yolo: the tool does not ask
 b  shell     c  check the workspace before using git on the host
-s  start     x  stop
-r  recreate  D  remove the instance, with its login
-n            new instance
-
+s  start     x  stop       r  recreate
+n  new       D  remove the instance, with its login
+h  blocked hosts, once each: Space marks, a allows them
 l p t        allowlist, packages, settings of the tool; Esc for the log
              a adds, - removes, Space turns a setting on or off
 In the log:
-a            allow the host of the selected denied request
-             (of the last one if none is selected)
-Enter        details of the selected request
+a  allow the host of the selected denied request, or of the last one
+Enter  details of the selected request
 /  filter by host     d  denied only     End  follow the log again
-h            blocked hosts, once each: Space marks, a allows them
-
 m  messages  q  quit; instances keep running
 Mouse        click selects, answers or presses a key of the last line;
              hold Shift to mark text
@@ -143,8 +140,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         message_pane(f, app, bottom);
     }
     status(f, app, keys);
-    // The filter is typed in the title of the log.
-    if app.dialog == Some(Dialog::Filter) {
+    // A filter is typed in the title of what it filters.
+    if matches!(app.dialog, Some(Dialog::Filter(_))) {
         app.targets.clear();
     } else if let Some(d) = app.dialog.take() {
         app.targets.clear();
@@ -167,14 +164,25 @@ fn size(bytes: Option<&u64>) -> String {
 }
 
 fn instances(f: &mut Frame, app: &mut App, area: Rect) {
-    let b = block(" paddock instances ".into(), app.focus == Focus::Instances);
+    let mut title = " paddock instances ".to_string();
+    if app.order != Order::Name {
+        title.push_str(&format!("by {} ", app.order.name()));
+    }
+    if app.dialog == Some(Dialog::Filter(Focus::Instances)) {
+        title.push_str(&format!("- with: {}_ - Enter keep, Esc all ", app.row_filter));
+    } else if !app.row_filter.is_empty() {
+        title.push_str(&format!("- with: {} - Esc all ", app.row_filter));
+    }
+    let b = block(title, app.focus == Focus::Instances);
     if app.rows.is_empty() {
         f.render_widget(Paragraph::new("loading ...").block(b), area);
         return;
     }
     let outdated = app.rows.iter().map(|r| r.outdated.join(",").len()).max().unwrap_or(0) as u16;
     let denied = app.rows.iter().any(|r| app.unseen(&r.summary.name) > 0);
-    let rows = app.rows.iter().map(|r| {
+    let visible = app.visible();
+    let len = visible.len();
+    let rows = visible.into_iter().map(|r| {
         let s = &r.summary;
         let mut cells = vec![
             Cell::new(s.name.clone()),
@@ -228,7 +236,7 @@ fn instances(f: &mut Frame, app: &mut App, area: Rect) {
     // Without the borders and the header.
     let inside = area.inner(Margin::new(1, 1));
     let below = Rect { y: inside.y + 1, height: inside.height.saturating_sub(1), ..inside };
-    entries(app, below, app.table.offset(), app.rows.len(), Target::Instance);
+    entries(app, below, app.table.offset(), len, Target::Instance);
 }
 
 fn access_line(a: &Access) -> Line<'_> {
@@ -250,7 +258,7 @@ fn proxy_log(f: &mut Frame, app: &mut App, area: Rect) {
     if app.denied_only {
         title.push_str("- denied only ");
     }
-    if app.dialog == Some(Dialog::Filter) {
+    if app.dialog == Some(Dialog::Filter(Focus::Lower)) {
         title.push_str(&format!("- hosts with: {}_ - Enter keep, Esc all ", app.host_filter));
     } else if !app.host_filter.is_empty() {
         title.push_str(&format!("- hosts with: {} - Esc all ", app.host_filter));
@@ -415,7 +423,7 @@ fn dialog(f: &mut Frame, app: &mut App, d: &Dialog) {
             (" new instance ".into(), plain(&format!("{text}\n{hint}\n{error}\n{keys}")))
         }
         Dialog::Help => (" keys ".into(), plain(HELP)),
-        Dialog::Filter => return,
+        Dialog::Filter(_) => return,
         Dialog::Request(text) => (" request ".into(), plain(text)),
         Dialog::Ask(q) => {
             let choices = q.choices.iter().map(|(k, what, _)| format!("{k}  {what}"));
@@ -654,9 +662,12 @@ mod tests {
     fn log_filter() {
         let mut a = app();
         a.add_access("api", access("CONNECT x.org 443 TCP_DENIED 403"));
-        press(&mut a, "/y");
+        press(&mut a, "\t/y");
         let s = screen(&mut a, 90, 20);
         assert!(s.contains("hosts with: y_ ") && s.contains("no requests"), "{s}");
+        press(&mut a, "\n\to/we");
+        let s = screen(&mut a, 90, 20);
+        assert!(s.contains("by state - with: we_ ") && !s.contains("api "), "{s}");
     }
 
     #[test]
@@ -738,8 +749,8 @@ mod tests {
     fn small_screens_and_all_dialogs() {
         for (w, h) in [(1, 1), (10, 5), (40, 10), (200, 60)] {
             for keys in [
-                "", "?", "m", "x", "a", "h", "h a", "/", "/ex", "\t^\n", "Y", "r", "D", "l", "la",
-                "p", "pa", "p-", "t", "t ", "n", "q", "\n",
+                "", "?", "m", "x", "a", "h", "h a", "/", "/ex", "\t/ex", "\t^\n", "Y", "r", "D",
+                "l", "la", "p", "pa", "p-", "t", "t ", "n", "q", "\n",
             ] {
                 let mut a = app();
                 a.tools = vec![Tool { name: "claude".into(), settings: vec![] }];

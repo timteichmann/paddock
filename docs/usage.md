@@ -41,7 +41,8 @@ lower one follows the proxy log of the selected instance.
 | `h` | show the blocked hosts, once each with the number of requests: `Space` marks some, `a` allows them |
 | `l`, `p`, `t` | show the allowlist, packages or tool settings; `Esc` returns to the log |
 | `a`, `-`, `Space` | in these lists: add, remove, turn a setting on or off |
-| `/` | show only requests for hosts that contain what you type; `Esc` shows all again |
+| `/` | show only what contains the text you type: instances by name, tool or workspace, or requests by host, whichever pane is selected. `Esc` shows all again |
+| `o` | sort the instances by name, state or new denied requests |
 | `d`, `m`, `?`, `q` | denied requests only, all messages, help, quit |
 
 - Every action asks first: `y` or `n`, or select the answer and press `Enter`. `Ctrl-C`
