@@ -69,8 +69,7 @@ lower one follows the proxy log of the selected instance.
   or the version of the tool. It does not notice an image rebuilt with `--refresh`.
 
 The TUI runs the commands above. `T` asks the npm registry for the latest versions, once
-each. In scripts
-and pipes, `paddock` without a command prints the help.
+each. In scripts and pipes, `paddock` without a command prints the help.
 
 ## Sessions
 
