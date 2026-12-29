@@ -290,6 +290,9 @@ s_git_hidden() {
   mkdir -p "$g/modules/m"; ln -s x "$g/modules/m/config"; p check a; del "$g/modules/m"/config
   ln -s ../../2 "$g/modules/n"; p check a; del "$g/modules"; ln -s ../2 "$g/modules"; p check a
   del "$g/modules" "$w/2"
+  # Older versions of git create an empty .git/branches.
+  mkdir "$g/branches" "$g/remotes"; p check a; echo /x >"$g/branches/origin"; p check a
+  del "$g/branches/origin"; echo 'URL: /x' >"$g/remotes/origin"; p check a; del "$g/remotes"
 }
 
 # Paths in .git/config: those the agent can write to are reported.

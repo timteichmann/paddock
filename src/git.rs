@@ -556,6 +556,15 @@ impl Instance<'_> {
                 "{shown}/commondir is not mounted read-only in '{name}' (created by an older paddock?); run 'paddock recreate {name}', or the agent can make git on the host read config and hooks from another directory"
             ));
         }
+        // The old way to define a remote. git still uses it for names .git/config does not
+        // have, and 'git push' to a directory runs the hooks there.
+        for d in ["remotes", "branches"] {
+            if finds(&g.join(d), &["!", "-type", "d"]) {
+                warn(format!(
+                    "{shown}/{d} defines remotes; fetch and push on the host use the URLs there for remotes that {shown}/config does not have. Check them, or remove {shown}/{d}"
+                ));
+            }
+        }
         // Submodule repositories keep their own config and hooks here.
         // No symlinks are expected there, and find does not follow them.
         let config = ["(", "-name", "config", "!", "-type", "d", "-o", "-type", "l", ")"];

@@ -40,6 +40,15 @@ paddock: warning: ROOT/ws/a/.git/modules has submodule repositories; their confi
 $ paddock check a
 paddock: warning: ROOT/ws/a/.git/modules has submodule repositories; their config and hooks are writable by the agent. Check them before using git on the host
 -> 1
+$ paddock check a
+paddock: no problems found in ROOT/ws/a
+-> 0
+$ paddock check a
+paddock: warning: ROOT/ws/a/.git/branches defines remotes; fetch and push on the host use the URLs there for remotes that ROOT/ws/a/.git/config does not have. Check them, or remove ROOT/ws/a/.git/branches
+-> 1
+$ paddock check a
+paddock: warning: ROOT/ws/a/.git/remotes defines remotes; fetch and push on the host use the URLs there for remotes that ROOT/ws/a/.git/config does not have. Check them, or remove ROOT/ws/a/.git/remotes
+-> 1
 === podman
 network create --internal --disable-dns -o isolate=true --label paddock.instance=a pd-a-int 
 network create -o isolate=true --label paddock.instance=a pd-a-ext 
@@ -84,6 +93,7 @@ drwxr-xr-x ROOT/home/.config/paddock/instances/b/proxy ->
 drwxr-xr-x ROOT/ws/a -> 
 drwxr-xr-x ROOT/ws/a/.claude -> 
 drwxr-xr-x ROOT/ws/a/.git -> 
+drwxr-xr-x ROOT/ws/a/.git/branches -> 
 drwxr-xr-x ROOT/ws/a/.git/hooks -> 
 drwxr-xr-x ROOT/ws/a/.git/info -> 
 drwxr-xr-x ROOT/ws/a/.git/objects -> 
