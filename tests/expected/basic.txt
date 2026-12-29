@@ -1,0 +1,224 @@
+$ paddock
+paddock VERSION - isolated coding-agent instances on rootless Podman
+
+Usage: paddock <command> [args]
+
+  create <tool> <name> <path> [--domains d1,d2,...]   create an instance (not started)
+         [--packages p1,p2,...]                       ... with extra pacman packages
+         [--settings s1,s2,...]                       ... with tool settings on
+  start <name>                                        start proxy, then agent; keeps running
+  attach <name> [--yolo] [-- tool args]               run the tool in /workspace
+  shell <name>                                        bash in the agent container
+  stop <name> | --all                                 stop agent and proxy
+  check <name>                                        check the workspace before using git on the host
+  rm <name> [--force]                                 remove instance (workspace kept)
+  recreate <name> | --all                             recreate containers (e.g. after build)
+  list                                                list instances
+  tui                                                 instances and proxy log on one screen
+  domains <name> list|add|rm|edit [domain...]         manage the instance allowlist
+  packages <name> list|add|rm|edit [package...]       manage the instance's extra packages
+  settings <name> list|on|off [setting...]            turn tool settings on or off (e.g. remote-control)
+  logs <name> [-f] [-n N] [--raw]                     proxy log of allowed/denied requests
+  build <tool> [--version X] [--refresh]              build proxy, base and tool images
+  prune                                               remove old images no instance uses
+  tools                                               list available tools
+  doctor                                              check that this host can run paddock
+  purge [--force] [--keep-images]                     remove all instances, images and config
+
+Tools:   claude
+Config:  ROOT/home/.config/paddock (a file here overrides the data dir file at the same path)
+Data:    DATA
+Domains: example.com (exact) or .example.com (domain + subdomains).
+-> 0
+$ paddock help
+paddock VERSION - isolated coding-agent instances on rootless Podman
+
+Usage: paddock <command> [args]
+
+  create <tool> <name> <path> [--domains d1,d2,...]   create an instance (not started)
+         [--packages p1,p2,...]                       ... with extra pacman packages
+         [--settings s1,s2,...]                       ... with tool settings on
+  start <name>                                        start proxy, then agent; keeps running
+  attach <name> [--yolo] [-- tool args]               run the tool in /workspace
+  shell <name>                                        bash in the agent container
+  stop <name> | --all                                 stop agent and proxy
+  check <name>                                        check the workspace before using git on the host
+  rm <name> [--force]                                 remove instance (workspace kept)
+  recreate <name> | --all                             recreate containers (e.g. after build)
+  list                                                list instances
+  tui                                                 instances and proxy log on one screen
+  domains <name> list|add|rm|edit [domain...]         manage the instance allowlist
+  packages <name> list|add|rm|edit [package...]       manage the instance's extra packages
+  settings <name> list|on|off [setting...]            turn tool settings on or off (e.g. remote-control)
+  logs <name> [-f] [-n N] [--raw]                     proxy log of allowed/denied requests
+  build <tool> [--version X] [--refresh]              build proxy, base and tool images
+  prune                                               remove old images no instance uses
+  tools                                               list available tools
+  doctor                                              check that this host can run paddock
+  purge [--force] [--keep-images]                     remove all instances, images and config
+
+Tools:   claude
+Config:  ROOT/home/.config/paddock (a file here overrides the data dir file at the same path)
+Data:    DATA
+Domains: example.com (exact) or .example.com (domain + subdomains).
+-> 0
+$ paddock version
+paddock VERSION
+-> 0
+$ paddock nosuch
+paddock VERSION - isolated coding-agent instances on rootless Podman
+
+Usage: paddock <command> [args]
+
+  create <tool> <name> <path> [--domains d1,d2,...]   create an instance (not started)
+         [--packages p1,p2,...]                       ... with extra pacman packages
+         [--settings s1,s2,...]                       ... with tool settings on
+  start <name>                                        start proxy, then agent; keeps running
+  attach <name> [--yolo] [-- tool args]               run the tool in /workspace
+  shell <name>                                        bash in the agent container
+  stop <name> | --all                                 stop agent and proxy
+  check <name>                                        check the workspace before using git on the host
+  rm <name> [--force]                                 remove instance (workspace kept)
+  recreate <name> | --all                             recreate containers (e.g. after build)
+  list                                                list instances
+  tui                                                 instances and proxy log on one screen
+  domains <name> list|add|rm|edit [domain...]         manage the instance allowlist
+  packages <name> list|add|rm|edit [package...]       manage the instance's extra packages
+  settings <name> list|on|off [setting...]            turn tool settings on or off (e.g. remote-control)
+  logs <name> [-f] [-n N] [--raw]                     proxy log of allowed/denied requests
+  build <tool> [--version X] [--refresh]              build proxy, base and tool images
+  prune                                               remove old images no instance uses
+  tools                                               list available tools
+  doctor                                              check that this host can run paddock
+  purge [--force] [--keep-images]                     remove all instances, images and config
+
+Tools:   claude
+Config:  ROOT/home/.config/paddock (a file here overrides the data dir file at the same path)
+Data:    DATA
+Domains: example.com (exact) or .example.com (domain + subdomains).
+paddock: error: unknown command 'nosuch'
+-> 1
+$ paddock tools
+TOOL         IMAGE        DEFINITION
+claude       (not built)  DATA/tools/claude
+-> 0
+$ paddock list
+NAME                             STATE      TOOL       DOMAINS PKGS  WORKSPACE
+-> 0
+$ paddock build
+paddock: error: usage: paddock build <tool> [--version X] [--refresh] (tools: claude)
+-> 1
+$ paddock create
+paddock: error: usage: paddock create <tool> <name> <path> [--domains d1,d2,...] [--packages p1,p2,...] [--settings s1,s2,...]
+-> 1
+$ paddock start
+paddock: error: usage: paddock start <name>
+-> 1
+$ paddock rm nosuch --force
+paddock: error: no such instance 'nosuch'
+-> 1
+$ paddock create claude a ROOT/ws/a
+paddock: error: no image built for tool 'claude' yet; run 'paddock build claude' first
+-> 1
+$ paddock create claude a ROOT/ws/a --domains pypi.org\,\ .Example.com\,\,pypi.org --settings remote-control
+paddock: created claude instance 'a' (workspace ROOT/ws/a). Start it with: paddock start a
+-> 0
+$ paddock create claude a ROOT/ws/a
+paddock: error: instance 'a' already exists
+-> 1
+$ paddock list
+NAME                             STATE      TOOL       DOMAINS PKGS  WORKSPACE
+a                                created    claude     2       0     ROOT/ws/a
+-> 0
+$ paddock tools
+TOOL         IMAGE        DEFINITION
+claude       2.0.0        DATA/tools/claude
+-> 0
+$ paddock start a
+paddock: instance 'a' is running
+-> 0
+$ paddock start a
+paddock: instance 'a' is running
+-> 0
+$ paddock list
+NAME                             STATE      TOOL       DOMAINS PKGS  WORKSPACE
+a                                running    claude     2       0     ROOT/ws/a
+-> 0
+$ paddock logs a
+-> 0
+$ paddock check a
+paddock: no problems found in ROOT/ws/a
+-> 0
+$ paddock stop a
+paddock: instance 'a' stopped
+-> 0
+$ paddock stop a
+paddock: instance 'a' stopped
+-> 0
+$ paddock list
+NAME                             STATE      TOOL       DOMAINS PKGS  WORKSPACE
+a                                created    claude     2       0     ROOT/ws/a
+-> 0
+$ paddock recreate a
+paddock: recreated containers for 'a' with localhost/paddock-claude:2.0.0 (home volume kept)
+-> 0
+$ paddock start a
+paddock: instance 'a' is running
+-> 0
+$ paddock recreate --all
+paddock: recreated containers for 'a' with localhost/paddock-claude:2.0.0 (home volume kept)
+-> 0
+$ paddock start a
+paddock: instance 'a' is running
+-> 0
+$ paddock stop --all
+paddock: instance 'a' stopped
+-> 0
+$ paddock rm a
+paddock: error: cannot ask for confirmation (no terminal); use --force
+-> 1
+$ paddock rm a --force
+paddock: removed instance 'a' (workspace ROOT/ws/a untouched)
+-> 0
+$ paddock rm a --force
+paddock: error: no such instance 'a'
+-> 1
+$ paddock list
+NAME                             STATE      TOOL       DOMAINS PKGS  WORKSPACE
+-> 0
+=== podman
+network create --internal --disable-dns -o isolate=true --label paddock.instance=a pd-a-int 
+network create -o isolate=true --label paddock.instance=a pd-a-ext 
+volume create --label paddock.instance=a pd-a-home 
+create --name pd-a-proxy --label paddock.instance=a --init --stop-timeout 5 --userns=keep-id --user UID:GID --cap-drop=ALL --security-opt=no-new-privileges --memory=256m --cpus=0.5 --pids-limit=256 --hostname pd-a-proxy --network pd-a-int:ip=10.89.1.254 --network pd-a-ext --read-only --tmpfs /tmp:rw\,mode=1777\,size=64m -v ROOT/home/.config/paddock/instances/a/proxy:/etc/paddock:ro localhost/paddock-proxy:latest 
+create --name pd-a-agent --label paddock.instance=a --init --stop-timeout 5 --userns=keep-id --user UID:GID --cap-drop=ALL --security-opt=no-new-privileges --memory=4g --cpus=8 --pids-limit=2048 --label paddock.tool=claude --label paddock.packages= --label paddock.settings=remote-control --hostname a --network pd-a-int --dns=none --add-host pd-a-proxy:10.89.1.254 -v pd-a-home:/home/agent:U -v ROOT/ws/a:/workspace:bind -v ROOT/ws/a/.claude:/workspace/.claude:ro\,bind --label paddock.protected=.claude -w /workspace -e HOME=/home/agent -e HTTPS_PROXY=http://pd-a-proxy:3128 -e https_proxy=http://pd-a-proxy:3128 -e HTTP_PROXY=http://pd-a-proxy:3128 -e http_proxy=http://pd-a-proxy:3128 -e NO_PROXY=localhost\,127.0.0.1 -e no_proxy=localhost\,127.0.0.1 -e NODE_USE_ENV_PROXY=1 -e DISABLE_AUTOUPDATER=1 -e DISABLE_UPDATES=1 -e DISABLE_ERROR_REPORTING=1 -e DISABLE_FEEDBACK_COMMAND=1 -e CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1 -e ENABLE_CLAUDEAI_MCP_SERVERS=false -e CLAUDE_CODE_DISABLE_ARTIFACT=1 -e CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1 -e PADDOCK_INSTANCE=a -e PADDOCK_TOOL=claude localhost/paddock-claude:2.0.0 sleep infinity 
+start pd-a-proxy 
+start pd-a-agent 
+stop -t 5 pd-a-agent 
+stop -t 5 pd-a-proxy 
+stop -t 5 pd-a-agent 
+stop -t 5 pd-a-proxy 
+rm -f -t 5 pd-a-agent 
+rm -f -t 5 pd-a-proxy 
+create --name pd-a-proxy --label paddock.instance=a --init --stop-timeout 5 --userns=keep-id --user UID:GID --cap-drop=ALL --security-opt=no-new-privileges --memory=256m --cpus=0.5 --pids-limit=256 --hostname pd-a-proxy --network pd-a-int:ip=10.89.1.254 --network pd-a-ext --read-only --tmpfs /tmp:rw\,mode=1777\,size=64m -v ROOT/home/.config/paddock/instances/a/proxy:/etc/paddock:ro localhost/paddock-proxy:latest 
+create --name pd-a-agent --label paddock.instance=a --init --stop-timeout 5 --userns=keep-id --user UID:GID --cap-drop=ALL --security-opt=no-new-privileges --memory=4g --cpus=8 --pids-limit=2048 --label paddock.tool=claude --label paddock.packages= --label paddock.settings=remote-control --hostname a --network pd-a-int --dns=none --add-host pd-a-proxy:10.89.1.254 -v pd-a-home:/home/agent:U -v ROOT/ws/a:/workspace:bind -v ROOT/ws/a/.claude:/workspace/.claude:ro\,bind --label paddock.protected=.claude -w /workspace -e HOME=/home/agent -e HTTPS_PROXY=http://pd-a-proxy:3128 -e https_proxy=http://pd-a-proxy:3128 -e HTTP_PROXY=http://pd-a-proxy:3128 -e http_proxy=http://pd-a-proxy:3128 -e NO_PROXY=localhost\,127.0.0.1 -e no_proxy=localhost\,127.0.0.1 -e NODE_USE_ENV_PROXY=1 -e DISABLE_AUTOUPDATER=1 -e DISABLE_UPDATES=1 -e DISABLE_ERROR_REPORTING=1 -e DISABLE_FEEDBACK_COMMAND=1 -e CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1 -e ENABLE_CLAUDEAI_MCP_SERVERS=false -e CLAUDE_CODE_DISABLE_ARTIFACT=1 -e CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1 -e PADDOCK_INSTANCE=a -e PADDOCK_TOOL=claude localhost/paddock-claude:2.0.0 sleep infinity 
+start pd-a-proxy 
+start pd-a-agent 
+rm -f -t 5 pd-a-agent 
+rm -f -t 5 pd-a-proxy 
+create --name pd-a-proxy --label paddock.instance=a --init --stop-timeout 5 --userns=keep-id --user UID:GID --cap-drop=ALL --security-opt=no-new-privileges --memory=256m --cpus=0.5 --pids-limit=256 --hostname pd-a-proxy --network pd-a-int:ip=10.89.1.254 --network pd-a-ext --read-only --tmpfs /tmp:rw\,mode=1777\,size=64m -v ROOT/home/.config/paddock/instances/a/proxy:/etc/paddock:ro localhost/paddock-proxy:latest 
+create --name pd-a-agent --label paddock.instance=a --init --stop-timeout 5 --userns=keep-id --user UID:GID --cap-drop=ALL --security-opt=no-new-privileges --memory=4g --cpus=8 --pids-limit=2048 --label paddock.tool=claude --label paddock.packages= --label paddock.settings=remote-control --hostname a --network pd-a-int --dns=none --add-host pd-a-proxy:10.89.1.254 -v pd-a-home:/home/agent:U -v ROOT/ws/a:/workspace:bind -v ROOT/ws/a/.claude:/workspace/.claude:ro\,bind --label paddock.protected=.claude -w /workspace -e HOME=/home/agent -e HTTPS_PROXY=http://pd-a-proxy:3128 -e https_proxy=http://pd-a-proxy:3128 -e HTTP_PROXY=http://pd-a-proxy:3128 -e http_proxy=http://pd-a-proxy:3128 -e NO_PROXY=localhost\,127.0.0.1 -e no_proxy=localhost\,127.0.0.1 -e NODE_USE_ENV_PROXY=1 -e DISABLE_AUTOUPDATER=1 -e DISABLE_UPDATES=1 -e DISABLE_ERROR_REPORTING=1 -e DISABLE_FEEDBACK_COMMAND=1 -e CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1 -e ENABLE_CLAUDEAI_MCP_SERVERS=false -e CLAUDE_CODE_DISABLE_ARTIFACT=1 -e CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1 -e PADDOCK_INSTANCE=a -e PADDOCK_TOOL=claude localhost/paddock-claude:2.0.0 sleep infinity 
+start pd-a-proxy 
+start pd-a-agent 
+stop -t 5 pd-a-agent 
+stop -t 5 pd-a-proxy 
+rm -f -t 5 pd-a-agent pd-a-proxy 
+volume rm -f pd-a-home 
+network rm -f pd-a-ext pd-a-int 
+=== files
+-rw-r--r-- ROOT/home/.config/paddock/images -> 
+drwx------ ROOT/home/.config/paddock/instances -> 
+drwxr-xr-x ROOT/ws/a -> 
+drwxr-xr-x ROOT/ws/a/.claude -> 
+--- ROOT/home/.config/paddock/images
+claude=2.0.0

@@ -520,9 +520,8 @@ Code `.claude/` and `.mcp.json`.
 cargo fmt --check && cargo clippy --all-targets && cargo test
 shellcheck install.sh completions/paddock.bash tests/*.sh tests/podman-stub
 cargo build --release        # the scripts below test target/release/paddock
-tests/compare.sh             # same behaviour as the Bash version, in seconds
+tests/scenarios.sh           # commands against a fake podman, in seconds
 tests/tui.py                 # the TUI on a pseudo-terminal, against the same stub
-tests/unit.sh                # paddock's own logic against a stub podman, in seconds
 tests/distro.sh              # install tests in fresh ubuntu and arch containers
 tests/distro.sh arch-pkg     # build, namcap, install and remove the Arch package
 tests/acceptance.sh          # full suite on this host, after `paddock build claude`
@@ -532,9 +531,10 @@ GitHub Actions (`.github/workflows/ci.yml`) runs all but the acceptance tests on
 pushes to `main` and pull requests; start the workflow by hand with `acceptance`
 checked to run those too.
 
-paddock was a Bash script before; `tests/reference/paddock` is its last version.
-`tests/compare.sh` runs both against `tests/podman-stub`, which only keeps state,
-and compares output, exit statuses, podman commands and the files written.
+`tests/scenarios.sh` runs paddock against `tests/podman-stub`, which only keeps
+state, and compares output, exit statuses, podman commands and the files written
+with `tests/expected`. After a change that is meant, run it with `--update` and
+review the diff: it shows, for example, a hardening flag that got lost.
 
 `tests/distro.sh [ubuntu] [debian] [arch] [fedora]` runs `tests/install-test.sh`
 in a fresh container per distro (podman or docker). It installs the host
