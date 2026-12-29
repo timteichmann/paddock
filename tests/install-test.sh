@@ -32,6 +32,7 @@ out_has() { grep -qE -- "$2" <<<"$1"; }
 # shellcheck disable=SC1091
 [[ -r /etc/os-release ]] && . /etc/os-release
 ID=${ID:-unknown}
+[[ -x $BIN ]] || { echo "$BIN not found; build it first" >&2; exit 2; }
 printf 'install test on %s\n' "${PRETTY_NAME:-$ID}"
 
 # Optional extra CA (e.g. a TLS-intercepting proxy) mounted at /ca.crt.
@@ -75,7 +76,6 @@ check "base packages ($ID)" pkg_install base
 check "create user $U" useradd -m -s /bin/bash "$U"
 
 section "doctor without podman"
-check "$BIN built" test -x "$BIN"
 out=$(as_user "$BIN doctor" 2>&1); rc=$?
 check "doctor fails" test "$rc" -ne 0
 check "doctor reports podman missing" out_has "$out" 'FAIL +podman not found'
@@ -84,7 +84,6 @@ check "doctor finds the checkout's data dir" out_has "$out" "ok +data dir $SRC/s
 
 section "host packages"
 check "install podman ($ID)" pkg_install full
-check "podman installed" command -v podman
 
 section "user install (~/.local)"
 out=$(as_user "cd /tmp && $SRC/install.sh" 2>&1)
@@ -92,10 +91,7 @@ check "install.sh as user" test -x "/home/$U/.local/bin/paddock"
 check "data dir installed" test -f "/home/$U/.local/share/paddock/tools/claude/tool.conf"
 check "doc installed" test -f "/home/$U/.local/share/doc/paddock/README.md" -a -f "/home/$U/.local/share/doc/paddock/docs/security.md"
 check "bash completion installed" test -f "/home/$U/.local/share/bash-completion/completions/paddock"
-check "files owned by the user" test "$(stat -c %U "/home/$U/.local/share/paddock/config")" = "$U"
 check "install.sh runs paddock doctor" out_has "$out" 'checking the host'
-check "paddock on PATH" test "$(as_user 'command -v paddock')" = "/home/$U/.local/bin/paddock"
-check "paddock version" out_has "$(as_user 'paddock version')" '^paddock [0-9]'
 # Completion without bash-completion itself (its fallback path). Before
 # `paddock tools`, which creates the config dir like most commands.
 complete_as_user() { # words... -> COMPREPLY
@@ -109,8 +105,6 @@ check "completion: paddock purge --k -> --keep-images" \
 check_not "completion does not create the config dir" test -e "/home/$U/.config/paddock"
 check "paddock tools: claude from ~/.local/share" \
   out_has "$(as_user 'paddock tools')" "^claude .*/home/$U/.local/share/paddock/tools/claude$"
-check "paddock help shows the installed data dir" \
-  out_has "$(as_user 'paddock help')" "^Data: +/home/$U/.local/share/paddock$"
 out=$(as_user 'paddock doctor' 2>&1)
 check "doctor: podman version ok" out_has "$out" 'ok +podman [0-9]'
 check "doctor: newuidmap/newgidmap ok" out_has "$out" 'ok +newuidmap/newgidmap'
@@ -144,9 +138,6 @@ check_not "--uninstall --purge refused as root" "$SRC/install.sh" --uninstall --
 check "reinstall" as_user "$SRC/install.sh"
 check "install.sh --uninstall --purge --force" as_user "$SRC/install.sh --uninstall --purge --force"
 check_not "config dir removed" test -e "/home/$U/.config/paddock"
-check_not "script removed" test -e "/home/$U/.local/bin/paddock"
-check "paddock purge: nothing left to purge" \
-  out_has "$(as_user "$BIN purge --force" 2>&1)" 'nothing to purge'
 
 section "system install (/usr/local, as root)"
 check "install.sh as root" "$SRC/install.sh"

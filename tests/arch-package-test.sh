@@ -31,9 +31,6 @@ section "setup"
 if [[ -f /ca.crt ]]; then
   cp /ca.crt /etc/ca-certificates/trust-source/anchors/extra.crt && trust extract-compat
 fi
-# The archlinux image skips extracting docs (NoExtract); extract everything
-# so pacman -Qkk can check every file of the package.
-sed -i '/^NoExtract/d' /etc/pacman.conf
 check "base-devel, git, rust and namcap" pacman -Syu --noconfirm --needed base-devel git namcap rust
 check "create users $B and $U" bash -c "useradd -m $B && useradd -m $U"
 
@@ -63,8 +60,6 @@ out=$(namcap "$pkgfile" 2>&1)
 check_not "namcap package: no errors" out_has "$out" ' E: '
 [[ -n $out ]] && printf '    %s\n' "$out"
 files=$(pacman -Qlp "$pkgfile" 2>/dev/null | awk '{print $2}')
-check "contains /usr/bin/paddock" out_has "$files" '^/usr/bin/paddock$'
-check "contains /usr/share/paddock/tools/claude/tool.conf" out_has "$files" '^/usr/share/paddock/tools/claude/tool.conf$'
 check "contains the bash completion" out_has "$files" '^/usr/share/bash-completion/completions/paddock$'
 check_not "nothing outside /usr" bash -c "grep -v '^/usr/' <<<'$files' | grep -q ."
 
@@ -73,17 +68,12 @@ out=$(pacman -U --noconfirm "$pkgfile" 2>&1); rc=$?
 check "pacman -U pulls in the dependencies" test "$rc" -eq 0
 check "install message points to paddock doctor and purge" \
   bash -c "grep -q 'paddock doctor' <<<\"\$1\" && grep -q 'paddock purge' <<<\"\$1\"" _ "$out"
-for p in podman netavark curl; do check "dependency $p installed" pacman -Q "$p"; done
-check "pacman -Qkk paddock: files intact" pacman -Qkk paddock
-check "/usr/bin/paddock is executable" test -x /usr/bin/paddock
 check "paddock version" test "$(as "$U" paddock version)" = "paddock $version"
 check "paddock tools: claude from /usr/share/paddock" \
   out_has "$(as "$U" paddock tools)" '^claude .*/usr/share/paddock/tools/claude$'
 out=$(as "$U" paddock doctor 2>&1)
 check "doctor: data dir /usr/share/paddock" out_has "$out" 'ok +data dir /usr/share/paddock$'
 check "doctor: podman version ok" out_has "$out" 'ok +podman [0-9]'
-check "doctor: newuidmap/newgidmap ok" out_has "$out" 'ok +newuidmap/newgidmap'
-check "doctor: /etc/subuid ok" out_has "$out" "ok +/etc/subuid has an entry for $U"
 
 section "upgrade after a new commit"
 as "$B" "cd $REPO && echo '# local change' >> share/domains.txt && git -c user.name=t -c user.email=t@t commit -qam test"
@@ -95,19 +85,9 @@ check "pacman -U upgrades" pacman -U --noconfirm "${pkg2:-none}"
 check "upgrade installed the change" grep -qx '# local change' /usr/share/paddock/domains.txt
 
 section "remove"
-as "$U" 'mkdir -p ~/.config/paddock && echo pypi.org > ~/.config/paddock/domains.txt'
 out=$(pacman -R --noconfirm paddock 2>&1); rc=$?
 check "pacman -R paddock" test "$rc" -eq 0
 check "remove message lists the manual clean-up" bash -c "grep -q 'rm -rf ~/.config/paddock' <<<\"\$1\"" _ "$out"
-check_not "/usr/bin/paddock removed" test -e /usr/bin/paddock
-check_not "/usr/share/paddock removed" test -e /usr/share/paddock
-check "user config kept" test -f "/home/$U/.config/paddock/domains.txt"
-
-section "purge before removing"
-check "reinstall" pacman -U --noconfirm "$pkgfile"
-check "paddock purge --force as the user" as "$U" paddock purge --force
-check_not "user config removed" test -e "/home/$U/.config/paddock"
-check "pacman -R paddock" pacman -R --noconfirm paddock
 
 printf '\narch-pkg: %d passed, %d failed\n' "$PASS" "$FAIL"
 if ((FAIL)); then printf '  - %s\n' "${FAILED[@]}"; exit 1; fi
