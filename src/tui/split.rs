@@ -26,11 +26,12 @@ trap : INT
 name=$1; shift
 "$@"
 code=$?
-# For F8. Twice, as F8 may have ended the first instead of paddock.
-tmux set -p @paddock_state ended || tmux set -p @paddock_state ended
+# For F8. Twice, as F8 may have ended the first instead of paddock. With -t, as tmux
+# would take the active pane, not this one.
+tmux set -p -t "$TMUX_PANE" @paddock_state ended || tmux set -p -t "$TMUX_PANE" @paddock_state ended
 [ "$code" = 0 ] && how= || how=" with exit status $code"
 if [ "$(tmux show-options -wqv @paddock_return)" != 1 ] || ! "$1" check "$name" >/dev/null 2>&1; then
-  tmux set -p @paddock_state asks
+  tmux set -p -t "$TMUX_PANE" @paddock_state asks
   printf "\nSession of '%s' ended%s. Press Enter to return to paddock.\n" "$name" "$how"
   [ "$(tmux list-panes -s | wc -l)" = 1 ] ||
     printf 'If a command still runs in the host shell, that stays open until you exit it.\n'
@@ -56,8 +57,9 @@ until found=$("$1" check "$2" 2>&1) || [ "$found" = "$accepted" ]; do
   case $reply in [yY]|[yY][eE][sS]) ;; *) exit 0 ;; esac
   accepted=$found
 done
-# From now on, RECHECK looks for others.
-tmux set -p @paddock_accepted "$(printf %s "$accepted" | sha256sum)" \; set -p @paddock_open 1
+# From now on, RECHECK looks for others. With -t: this pane may not be the active one.
+tmux set -p -t "$TMUX_PANE" @paddock_accepted "$(printf %s "$accepted" | sha256sum)" \; \
+  set -p -t "$TMUX_PANE" @paddock_open 1
 shell=$(tmux display-message -p "#{default-shell}")
 exec "$shell"
 "##;

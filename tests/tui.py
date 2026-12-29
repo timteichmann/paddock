@@ -612,6 +612,31 @@ def split(tmp):
     enter_agent()
     t.keys("\n")
     back()
+
+    # The shell that opened by itself was never in the active pane until F6.
+    (r / "ws/.git").rename(r / "git")
+    attach()
+    panes(["agent*", "host"])
+    host = tmux("list-panes", "-f", "#{?@paddock_agent,0,1}", "-F", "#{pane_id}")
+    enter_host()
+    t.keys("echo first-$((40+2))\n")
+    t.prints("first-42")
+    check("the shell is marked as open, not the agent",
+          tmux("list-panes", "-F", "#{pane_id} #{@paddock_open}").splitlines()[1] == f"{host} 1", tmux("list-panes", "-F", "#{pane_id} #{@paddock_open}"))
+    enter_agent()
+    (nested / ".git").mkdir(parents=True)
+    t.keys(F6)
+    check("new warnings also come for the shell that opened by itself", t.prints("Go to it anyway?"), t.out)
+    answer("\n")
+    t.keys("stays\n")
+    check("... and no goes back to the agent", t.prints("<stays>") and panes(["agent*", "host"]))
+    shutil.rmtree(nested)
+    enter_host()
+    t.keys("quit\n")  # only a word for the shell
+    f8("y")
+    back()
+    (r / "git").rename(r / "ws/.git")
+
     attach()
     panes(["agent*", "host"])
     n = calls().count("stop -t 5 pd-a-agent")
