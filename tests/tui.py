@@ -5,7 +5,7 @@
 tests/podman-stub: no Podman, network or images needed. Works in a temporary
 directory with its own $HOME.
 
-  tests/tui.py [main] [split]
+  tests/tui.py [main] [split] [closed]
 """
 import base64, fcntl, os, pty, re, select, shutil, signal, struct, subprocess, sys, tempfile, termios, time
 from pathlib import Path
@@ -515,7 +515,33 @@ def split(tmp):
     t.ends()
 
 
-tests = {"main": main, "split": split}
+def closed(tmp):
+    """The terminal is closed while the TUI runs."""
+    r, stub, cfg, env = setup(tmp)
+    (cfg / "config").write_text("split_width=\n")
+    for when in "the instances are shown", "it waits for Enter":
+        t = Tui(env, "tui")
+        t.shows("created")
+        if when == "it waits for Enter":
+            n = (stub / "calls").read_text().count("\nsession\n")
+            t.keys("\ry")
+            t.until(lambda: (stub / "calls").read_text().count("\nsession\n") > n)
+            t.keys("quit\n")
+            t.shows("Press Enter")
+        os.close(t.fd)
+        end = time.monotonic() + 5
+        pid = status = 0
+        while not pid and time.monotonic() < end:
+            pid, status = os.waitpid(t.pid, os.WNOHANG)
+            time.sleep(0.02)
+        if not pid:
+            os.kill(t.pid, signal.SIGKILL)
+            os.waitpid(t.pid, 0)
+        code = os.waitstatus_to_exitcode(status) if pid else "still running"
+        check(f"closing the terminal ends the TUI while {when}", code == 129, code)
+
+
+tests = {"main": main, "split": split, "closed": closed}
 for name in sys.argv[1:] or tests:
     if name == "split" and not shutil.which("tmux"):
         print("  SKIP the split, as tmux is not installed")
