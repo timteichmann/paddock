@@ -362,7 +362,12 @@ def main(tmp):
 def split(tmp):
     """Attach next to a shell of the host, in tmux."""
     r, stub, cfg, env = setup(tmp)
-    env |= {"SHELL": "/bin/bash", "XDG_RUNTIME_DIR": str(r / "run")}
+    # The host's shell without the startup files of this machine, whose programs F8
+    # would take for a command that still runs.
+    shell = r / "bin/host-shell"
+    shell.write_text("#!/bin/bash\nPS1='at-the-prompt> ' exec /bin/bash --noprofile --norc \"$@\"\n")
+    shell.chmod(0o755)
+    env |= {"SHELL": str(shell), "XDG_RUNTIME_DIR": str(r / "run")}
     (r / "run").mkdir()
     # The agent could put programs into the workspace.
     env["PATH"] = f".:{env['PATH']}:"
@@ -392,6 +397,10 @@ def split(tmp):
         t.keys(keys)
         return t.prints("ready")
 
+    def attach_both():
+        """Attaches and waits until the host's shell next to the agent takes commands."""
+        return attach() and t.prints("at-the-prompt>") and panes(["agent*", "host"])
+
     def back():
         return t.shows("a     created") and tmux("list-sessions") == ""
 
@@ -408,7 +417,7 @@ def split(tmp):
         t.keys("sh -c 'echo up-$((40+2)); exec sleep infinity'\n")
         t.prints("up-42")
 
-    check("a wide terminal is split", attach() and panes(["agent*", "host"]), t.out)
+    check("a wide terminal is split", attach_both(), t.out)
     check("... and says which pane is the host", t.prints("host: a"), t.out)
     check("... and which the agent", t.prints("paddock container: a"), t.out)
     left = lambda: tmux("display-message", "-p", "#{T:status-left}")
@@ -461,8 +470,7 @@ def split(tmp):
     check("Enter returns to the TUI", back(), t.out)
     check("no program in the workspace was run", not list(r.glob("planted-*")), list(r.glob("planted-*")))
 
-    attach()
-    panes(["agent*", "host"])
+    attach_both()
     enter_host()
     host_sleeps()
     enter_agent()
@@ -502,8 +510,7 @@ def split(tmp):
         t.keys(answer)
         return asked
 
-    attach()
-    panes(["agent*", "host"])
+    attach_both()
     check("F8 asks", f8("n"), t.out)
     t.keys("still\n")
     check("... and no goes on", t.prints("<still>") and panes(["agent*", "host"]), t.out)
@@ -511,14 +518,12 @@ def split(tmp):
     f8("y")
     check("... and yes returns without Enter", back(), t.out)
     check("... after the instance was stopped", calls().count("stop -t 5 pd-a-agent") == n + 1, calls()[-300:])
-    attach()
-    panes(["agent*", "host"])
+    attach_both()
     t.keys("quit\n")
     t.prints("Press Enter")
     f8("y")
     check("F8 also returns after the agent ended", back(), t.out)
-    attach()
-    panes(["agent*", "host"])
+    attach_both()
     enter_host()
     host_sleeps()
     f8("y")
@@ -610,8 +615,7 @@ def split(tmp):
 
     # The shell that opened by itself was never in the active pane until F6.
     (r / "ws/.git").rename(r / "git")
-    attach()
-    panes(["agent*", "host"])
+    attach_both()
     host = tmux("list-panes", "-f", "#{?@paddock_agent,0,1}", "-F", "#{pane_id}")
     enter_host()
     t.keys("echo first-$((40+2))\n")
@@ -627,7 +631,6 @@ def split(tmp):
     check("... and no goes back to the agent", t.prints("<stays>") and panes(["agent*", "host"]))
     shutil.rmtree(nested)
     enter_host()
-    t.keys("quit\n")  # only a word for the shell
     f8("y")
     back()
     (r / "git").rename(r / "ws/.git")

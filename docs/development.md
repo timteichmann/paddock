@@ -19,6 +19,9 @@ what shows that something happened, such as output, a line in a log or the end o
 process, and to show that nothing happens, for the result of something later. Time
 limits are only there to end a test that would hang.
 
+Nor may they depend on the machine: no startup files of its shells, and no order that
+nothing promises, such as that of `find`. Before typing into a shell, wait for its prompt.
+
 Each thing is tested once, where that is cheapest: functions in the unit tests, what
 paddock decides, prints and passes to podman in `tests/scenarios.sh`, and only what needs
 the real Podman, kernel, network or images in `tests/acceptance.sh`.
