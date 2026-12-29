@@ -84,14 +84,13 @@ pub fn run(ctx: Ctx) -> Res<()> {
 
 fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>) -> Res<()> {
     let (tx, events) = channel();
-    let (wake, woken) = channel();
     let mut app = App::new();
     if ctx.cfg("mascot") == "yes" {
         let truecolor =
             std::env::var("COLORTERM").is_ok_and(|c| matches!(c.as_str(), "truecolor" | "24bit"));
         app.mascot = Some(Mascot::new(truecolor));
     }
-    worker::poll_instances(ctx, woken, tx.clone());
+    let wake = worker::poll(ctx, &tx);
     let mut log = Log::default();
     let mut redraw = true;
     loop {
@@ -106,6 +105,7 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>) -> Res<()> {
                         log.reset();
                     }
                 }
+                Event::Sizes(sizes) => app.sizes = sizes,
                 Event::Log(id, a) if id == log.id => app.add_access(a),
                 Event::LogEnded(id) if id == log.id => log.ended = true,
                 Event::Log(..) | Event::LogEnded(_) => {}
@@ -119,7 +119,7 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>) -> Res<()> {
                     if app.quitting {
                         return Ok(());
                     }
-                    let _ = wake.send(());
+                    wake.iter().for_each(|w| w.send(()).unwrap_or_default());
                 }
             }
         }
@@ -143,7 +143,7 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>) -> Res<()> {
             Some(Action::Session(args)) => {
                 log.reset();
                 session(terminal, &args)?;
-                let _ = wake.send(());
+                wake.iter().for_each(|w| w.send(()).unwrap_or_default());
             }
             Some(Action::Run(args)) => {
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();

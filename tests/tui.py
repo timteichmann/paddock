@@ -112,6 +112,10 @@ done
     line = "paddock-access 2026-01-01T00:00:01+0000 10.89.1.2 CONNECT {} 443 {} 1\n"
     (stub / "access").write_text(line.format("fine.org", "TCP_TUNNEL") + line.format("blocked.org", "TCP_DENIED"))
     subprocess.run([PADDOCK, "create", "sh", "a", str(r / "ws")], env=env, check=True, capture_output=True)
+    # 100 MB in the home volume, besides the 2.3 GB of the stub's containers.
+    (stub / "data/pd-a-home").mkdir(parents=True)
+    with open(stub / "data/pd-a-home/f", "wb") as f:
+        os.posix_fallocate(f.fileno(), 0, 100_000_000)
     calls = lambda: (stub / "calls").read_text()
     domains = lambda: (cfg / "instances/a/domains.txt").read_text()
 
@@ -120,6 +124,7 @@ done
 
     t = Tui(env, "tui")
     check("shows the instance", t.shows("created"), t.out)
+    check("shows its size", t.shows("2.4 GB"), t.out)
     check("shows the log", t.shows("blocked.org"), t.out)
     check("shows the horse", "▀" in t.out.decode(errors="replace"), t.out)
     t.out = b""

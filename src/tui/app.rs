@@ -4,7 +4,7 @@
 //! State of the TUI and what the keys do. No I/O here: a key can result in an
 //! `Action`, which the main loop carries out.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -79,6 +79,8 @@ pub enum Action {
 
 pub struct App {
     pub rows: Vec<Row>,
+    /// Bytes each instance takes on disk, as far as known.
+    pub sizes: HashMap<String, u64>,
     /// False until the instances were listed once.
     pub loaded: bool,
     pub focus: Focus,
@@ -110,6 +112,7 @@ impl App {
     pub fn new() -> Self {
         App {
             rows: Vec::new(),
+            sizes: HashMap::new(),
             loaded: false,
             focus: Focus::Instances,
             dialog: None,

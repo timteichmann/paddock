@@ -112,6 +112,46 @@ fn containers_in_json(json: &str) -> HashMap<String, Container> {
         .collect()
 }
 
+/// Bytes each instance takes, by name: the image, what its containers wrote
+/// and the home volume. Slow, since podman and du add up all files.
+pub fn instance_sizes() -> HashMap<String, u64> {
+    let filter = format!("label={LABEL}");
+    let list = |args: &[&str]| -> Vec<serde_json::Value> {
+        let json = capture(&[args, &["--filter", &filter, "--format", "json"]].concat());
+        serde_json::from_str(&json.unwrap_or_default()).unwrap_or_default()
+    };
+    let mut sizes = HashMap::new();
+    // Only the agent: all instances share the image of the proxy.
+    for c in list(&["ps", "-a", "--size"]) {
+        let name =
+            c["Names"][0].as_str().and_then(|n| n.strip_prefix("pd-")?.strip_suffix("-agent"));
+        let size = |k: &str| c["Size"][k].as_u64();
+        if let (Some(name), Some(image)) = (name, size("rootFsSize")) {
+            *sizes.entry(name.to_string()).or_default() += image + size("rwSize").unwrap_or(0);
+        }
+    }
+    for v in list(&["volume", "ls"]) {
+        let name = v["Name"].as_str().and_then(|n| n.strip_prefix("pd-")?.strip_suffix("-home"));
+        if let (Some(name), Some(dir)) = (name, v["Mountpoint"].as_str()) {
+            *sizes.entry(name.to_string()).or_default() += disk_usage(dir).unwrap_or(0);
+        }
+    }
+    sizes
+}
+
+/// Bytes the files below `dir` take on disk.
+fn disk_usage(dir: &str) -> Option<u64> {
+    // du exits with an error if it cannot read some directory, but still
+    // prints the sum of the others.
+    let out = Command::new("du")
+        .args(["-s", "--block-size=1", "--", dir])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).split_whitespace().next()?.parse().ok()
+}
+
 pub fn is_running(name: &str) -> bool {
     container_state(name) == "running"
 }

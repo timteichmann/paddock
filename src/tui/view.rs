@@ -11,6 +11,7 @@ use ratatui::widgets::{Block, Cell, Clear, List, ListItem, Paragraph, Row, Table
 
 use super::app::{App, Dialog, Focus};
 use super::mascot;
+use crate::config::Summary;
 use crate::proxy::Access;
 
 const HELP: &str = "\
@@ -84,7 +85,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let welcome = app.loaded && app.rows.is_empty();
     // The mascot stands next to the instances, if there is room for both.
     let screen = f.area();
-    let mascot = app.pose.is_some() && screen.height >= 24 && screen.width >= 88;
+    let mascot = app.pose.is_some() && screen.height >= 24 && screen.width >= 96;
     let table = match (welcome, mascot) {
         (true, false) => 0,
         (true, true) => mascot::HEIGHT + 1,
@@ -132,6 +133,11 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
 }
 
+/// Bytes in GB; a dash as long as they are not known.
+fn size(bytes: Option<&u64>) -> String {
+    bytes.map_or("-".into(), |&b| format!("{:.1} GB", b as f64 / 1e9))
+}
+
 fn instances(f: &mut Frame, app: &mut App, area: Rect) {
     let b = block(" paddock instances ".into(), app.focus == Focus::Instances);
     if app.rows.is_empty() {
@@ -147,6 +153,7 @@ fn instances(f: &mut Frame, app: &mut App, area: Rect) {
             Cell::new(s.tool.clone()),
             Cell::new(s.domains.to_string()),
             Cell::new(s.packages.to_string()),
+            Cell::new(Line::from(size(app.sizes.get(&s.name))).right_aligned()),
         ];
         if outdated > 0 {
             cells.push(Cell::new(r.outdated.join(",")).fg(Color::Yellow));
@@ -154,15 +161,19 @@ fn instances(f: &mut Frame, app: &mut App, area: Rect) {
         cells.push(Cell::new(s.workspace.clone()));
         Row::new(cells)
     });
-    let name = app.rows.iter().map(|r| r.summary.name.len()).max().unwrap_or(0).max(4) as u16;
+    let width = |header: &str, text: fn(&Summary) -> &str| {
+        let longest = app.rows.iter().map(|r| text(&r.summary).len()).max().unwrap_or(0);
+        Constraint::Length(longest.max(header.len()) as u16)
+    };
     let mut widths = vec![
-        Constraint::Length(name),
-        Constraint::Length(9),
-        Constraint::Length(10),
+        width("NAME", |s| &s.name),
+        width("STATE", |s| &s.state),
+        width("TOOL", |s| &s.tool),
         Constraint::Length(7),
         Constraint::Length(4),
+        Constraint::Length(8),
     ];
-    let mut header = vec!["NAME", "STATE", "TOOL", "DOMAINS", "PKGS"];
+    let mut header = vec!["NAME", "STATE", "TOOL", "DOMAINS", "PKGS", "    SIZE"];
     if outdated > 0 {
         widths.push(Constraint::Length(outdated.max(8)));
         header.push("RECREATE");
@@ -352,10 +363,12 @@ mod tests {
         a.add_access(access("CONNECT api.anthropic.com 443 TCP_TUNNEL 200"));
         a.add_access(access("CONNECT example.com 443 TCP_DENIED 403"));
         a.message("$ paddock start api");
+        a.sizes.insert("api".into(), 2_345_678_901);
         let s = screen(&mut a, 90, 20);
         println!("{s}");
         for want in [
-            "api   running    claude      1        0     /home/u/src/api",
+            "api   running  claude  1        0       2.3 GB  /home/u/src/api",
+            "web   created  claude  0        0            -  /home/u/src/web",
             "10:00:00  ALLOWED  CONNECT api.anthropic.com:443  TCP_TUNNEL 200",
             "10:00:00  DENIED   CONNECT example.com:443  TCP_DENIED 403",
             "$ paddock start api",
@@ -381,11 +394,16 @@ mod tests {
         press(&mut a, "l");
         let s = screen(&mut a, 90, 20);
         println!("{s}");
-        assert!(s.contains("instance  .ok.org") && s.contains("0     packages,version  /home"));
+        assert!(s.contains("instance  .ok.org") && s.contains("-  packages,version  /home"));
         press(&mut a, "D");
         press(&mut a, "ap");
         let s = screen(&mut a, 90, 20);
         assert!(s.contains("to confirm: ap_") && s.contains("Esc    cancel"), "{s}");
+    }
+
+    #[test]
+    fn sizes() {
+        assert_eq!([None, Some(&0), Some(&1_960_000_000)].map(size), ["-", "0.0 GB", "2.0 GB"]);
     }
 
     #[test]

@@ -69,17 +69,25 @@ case "$1 ${2-}" in
   "volume rm") log "$@"; remove vol "${@:3}" ;;
   "ps "*)
     if [[ $* == *"--format json"* ]]; then
-      sep="[" out=""
+      sep="[" out="" size=""
+      [[ $* != *--size* ]] || size='"Size":{"rootFsSize":2000000000,"rwSize":300000000},'
       for n in $(list ctr "$@"); do
         if [[ -e $STUB/run/$n ]]; then state=running; else state=created; fi
         l=$(grep '^paddock\.' "$STUB/ctr/$n" | sed 's/\([^=]*\)=\(.*\)/"\1":"\2"/' | paste -sd,)
-        out+="$sep{\"Names\":[\"$n\"],\"State\":\"$state\",\"Image\":\"$(label "$STUB/ctr/$n" image)\",\"Labels\":{$l}}"
+        out+="$sep{\"Names\":[\"$n\"],\"State\":\"$state\",\"Image\":\"$(label "$STUB/ctr/$n" image)\",$size\"Labels\":{$l}}"
         sep=,
       done
       echo "${out:-[}]"
     else list ctr "$@"; fi ;;
   "network ls") list net "$@" ;;
-  "volume ls") list vol "$@" ;;
+  "volume ls")
+    if [[ $* == *"--format json"* ]]; then
+      sep="[" out=""
+      for n in $(list vol "$@"); do
+        out+="$sep{\"Name\":\"$n\",\"Mountpoint\":\"$STUB/data/$n\"}"; sep=,
+      done
+      echo "${out:-[}]"
+    else list vol "$@"; fi ;;
   "network inspect") [[ -e $STUB/net/$(last "$@") ]] && echo "fd00::/64 10.89.1.0/24 " ;;
   "container inspect")
     f=$STUB/ctr/$5

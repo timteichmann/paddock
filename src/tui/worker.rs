@@ -4,11 +4,12 @@
 //! Background work of the TUI: polling podman, following a proxy log and
 //! running paddock commands. Results arrive as events on a channel.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, BufReader};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::Duration;
 
@@ -20,6 +21,8 @@ use crate::ui::{Context, Res};
 
 pub enum Event {
     Instances(Vec<Row>),
+    /// Bytes each instance takes on disk.
+    Sizes(HashMap<String, u64>),
     /// A request in the log of follower number .0.
     Log(u64, Access),
     LogEnded(u64),
@@ -38,8 +41,12 @@ fn rows(ctx: &Ctx) -> Vec<Row> {
             continue;
         };
         let (agent, proxy) = (state(&inst.agent()), state(&inst.proxy()));
+        let mut summary = inst.summary(agent, proxy);
+        if let Ok(below) = Path::new(&summary.workspace).strip_prefix(&ctx.home) {
+            summary.workspace = Path::new("~").join(below).display().to_string();
+        }
         rows.push(Row {
-            summary: inst.summary(agent, proxy),
+            summary,
             proxy: proxy.into(),
             allowlist: Source::ALL
                 .into_iter()
@@ -56,16 +63,29 @@ fn rows(ctx: &Ctx) -> Vec<Row> {
     rows
 }
 
-/// Sends the instances every 2 seconds, and at once when `wake` gets a
+/// Sends the instances every 2 seconds and their sizes, which take longer to
+/// find out, every minute. Both also when their channel in the result gets a
 /// message, until one of the channels closes.
-pub fn poll_instances(ctx: Arc<Ctx>, wake: Receiver<()>, tx: Sender<Event>) {
-    thread::spawn(move || {
-        while tx.send(Event::Instances(rows(&ctx))).is_ok() {
-            if wake.recv_timeout(Duration::from_secs(2)) == Err(RecvTimeoutError::Disconnected) {
-                break;
+pub fn poll(ctx: Arc<Ctx>, tx: &Sender<Event>) -> [Sender<()>; 2] {
+    let every = |secs, tx: Sender<Event>, event: Box<dyn Fn() -> Event + Send>| {
+        let (wake, woken) = channel();
+        thread::spawn(move || {
+            while tx.send(event()).is_ok() {
+                if woken.recv_timeout(Duration::from_secs(secs))
+                    == Err(RecvTimeoutError::Disconnected)
+                {
+                    break;
+                }
+                // Once is enough for all messages so far.
+                while woken.try_recv().is_ok() {}
             }
-        }
-    });
+        });
+        wake
+    };
+    [
+        every(2, tx.clone(), Box::new(move || Event::Instances(rows(&ctx)))),
+        every(60, tx.clone(), Box::new(|| Event::Sizes(podman::instance_sizes()))),
+    ]
 }
 
 /// Follows the log of a proxy container until dropped.

@@ -173,6 +173,10 @@ proxy log of the selected one. `Tab` switches between the two, `?` shows all key
 So that a key pressed by accident does nothing, all actions ask first: `y` is yes, `n`
 or `Esc` is no, and other keys do nothing. `Ctrl-C` quits at once.
 
+`SIZE` is what the instance takes on disk: its image, what the containers wrote and
+the home volume. It is counted once a minute. Instances of the same tool version share
+their image, so together they take less than the sum.
+
 The column `RECREATE` appears when packages, settings or the version of the tool
 changed since an instance's containers were created. It does not notice a tool
 image rebuilt with the same version (`build --refresh`).
@@ -180,7 +184,7 @@ image rebuilt with the same version (`build --refresh`).
 The horse shows what the selected instance does: it grazes while there are no
 requests, gallops while some go through, looks up for 10 seconds when one was
 denied, and sleeps when the instance is stopped. It needs a terminal of at least
-88x24 characters and has the version of paddock below it; `mascot=no` in
+96x24 characters and has the version of paddock below it; `mascot=no` in
 `~/.config/paddock/config` turns both off.
 
 The TUI runs the commands above, so it does what they do; their warnings appear
