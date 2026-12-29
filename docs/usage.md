@@ -35,6 +35,7 @@ lower one follows the proxy log of the selected instance.
 | `Tab`, `Up`/`Down` or `k`/`j` | switch between the panes, select |
 | `Enter`, `Y`, `b` | attach, attach with `--yolo`, open a shell. In the log, `Enter` shows the details of the selected request instead |
 | `s`, `x`, `r` | start, stop, recreate |
+| `T` | the tools with their built and latest versions: `b` builds or updates the images of one, `v` builds a version you type, `p` removes old images |
 | `X` | stop all instances |
 | `R` | recreate all instances that need it, see `RECREATE` |
 | `c` | check the workspace |
@@ -64,7 +65,8 @@ lower one follows the proxy log of the selected instance.
 - `RECREATE` names what changed since the containers were created: packages, settings
   or the version of the tool. It does not notice an image rebuilt with `--refresh`.
 
-The TUI runs the commands above. Images are built with `paddock build` only. In scripts
+The TUI runs the commands above. `T` asks the npm registry for the latest versions, once
+each. In scripts
 and pipes, `paddock` without a command prints the help.
 
 ## Sessions

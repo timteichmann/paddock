@@ -50,6 +50,21 @@ fn remove_dangling(id: &str) {
     }
 }
 
+/// Latest version of an npm package, None if the registry does not tell.
+fn npm_latest(package: &str, options: &[&str], errors: Stdio) -> Res<Option<String>> {
+    let o = Command::new("curl")
+        .args(options)
+        .args(["-fsSL", &format!("https://registry.npmjs.org/{package}/latest")])
+        .stdin(Stdio::null())
+        .stderr(errors)
+        .output()
+        .context(|| "cannot run curl".into())?;
+    Ok(serde_json::from_slice::<serde_json::Value>(&o.stdout)
+        .ok()
+        .filter(|_| o.status.success())
+        .and_then(|v| Some(v.get("version")?.as_str()?.to_string())))
+}
+
 impl Ctx {
     pub fn agent_image(&self, tool: &str) -> Res<String> {
         let Some(v) = self.tool_version(tool) else {
@@ -82,17 +97,18 @@ impl Ctx {
             die!("'curl' is required but not installed");
         }
         info!("resolving latest {package} version from the npm registry");
-        let o = Command::new("curl")
-            .args(["-fsSL", &format!("https://registry.npmjs.org/{package}/latest")])
-            .stdin(Stdio::null())
-            .stderr(Stdio::inherit())
-            .output()
-            .context(|| "cannot run curl".into())?;
-        serde_json::from_slice::<serde_json::Value>(&o.stdout)
-            .ok()
-            .filter(|_| o.status.success())
-            .and_then(|v| Some(v.get("version")?.as_str()?.to_string()))
+        npm_latest(package, &[], Stdio::inherit())?
             .ok_or_else(|| Fail::new("could not resolve the latest version; pass --version X"))
+    }
+
+    /// Latest version of a tool, if it can be found out. Prints nothing.
+    pub fn look_up_latest(&self, tool: &str) -> Option<String> {
+        let package = self.load_tool(tool).ok()?.npm_package;
+        if package.is_empty() {
+            return None;
+        }
+        let latest = npm_latest(&package, &["--max-time", "20"], Stdio::null()).ok()?;
+        latest.filter(|v| is_version(v))
     }
 
     /// Builds the proxy, base and tool images. Cached layers keep the

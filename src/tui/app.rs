@@ -19,7 +19,7 @@ use crate::config::Summary;
 use crate::domains::covering;
 use crate::proxy::{Access, Source};
 use crate::ui::Res;
-use crate::validate::{check_package, normalize_domain};
+use crate::validate::{check_package, is_version, normalize_domain};
 
 /// Requests kept of a proxy log.
 const MAX_LOG: usize = 2000;
@@ -129,6 +129,15 @@ pub struct Setting {
     pub on: bool,
 }
 
+/// A tool and its image.
+pub struct Image {
+    pub tool: String,
+    /// The version that is built, if any.
+    pub built: Option<String>,
+    /// Whether its latest version can be looked up.
+    pub published: bool,
+}
+
 /// What an instance uses now.
 pub struct Usage {
     /// Percent of one CPU; None until it was measured twice.
@@ -178,6 +187,14 @@ pub enum Dialog {
     Filter(Focus),
     /// All there is to know about a request.
     Request(String),
+    /// The tools and their images, with the selected one.
+    Tools(usize),
+    /// Version of a tool to build.
+    Version {
+        tool: String,
+        typed: String,
+        error: String,
+    },
     /// Removing an instance needs its name typed.
     Remove {
         name: String,
@@ -217,6 +234,8 @@ pub enum Action {
     /// Run paddock with these arguments (attach or shell, instance, ...) on
     /// the terminal.
     Session(Vec<String>),
+    /// Look up the latest versions of these tools.
+    LookUp(Vec<String>),
     /// Run paddock with these arguments in the background.
     Run(Vec<String>),
 }
@@ -283,6 +302,10 @@ pub struct App {
     pub form: Option<Form>,
     /// Tools an instance can be created with.
     pub tools: Vec<Tool>,
+    /// All tools.
+    pub images: Vec<Image>,
+    /// Latest versions that were looked up; None if that failed.
+    pub latest: HashMap<String, Option<String>>,
     pub place: Place,
     pub messages: Vec<String>,
     /// The command that runs in the background.
@@ -336,6 +359,8 @@ impl App {
             dialog: None,
             form: None,
             tools: Vec::new(),
+            images: Vec::new(),
+            latest: HashMap::new(),
             place: Place::default(),
             messages: Vec::new(),
             busy: None,
@@ -642,6 +667,8 @@ impl App {
         }
         if let Some(d) = self.dialog.take() {
             self.dialog_key(d, k.code)
+        } else if k.code == KeyCode::Char('T') {
+            self.open_tools()
         } else {
             self.main_key(k.code);
             None
@@ -667,6 +694,9 @@ impl App {
                 Some(Dialog::Ask(q)) => return self.answer(q, i),
                 d => self.dialog = d,
             },
+            Some(Target::Entry(i)) if matches!(self.dialog, Some(Dialog::Tools(_))) => {
+                self.dialog = Some(Dialog::Tools(i));
+            }
             Some(Target::Field(i)) => self.form.iter_mut().for_each(|f| f.focus = i),
             // These close with any key, so with any click too.
             _ if matches!(
@@ -941,6 +971,21 @@ impl App {
                     Outcome::Submit => self.ask_create(),
                 }
             }
+            (Dialog::Tools(i), key) => self.tools_key(i, key),
+            (Dialog::Version { tool, typed, .. }, KeyCode::Enter) => {
+                let version = typed.trim();
+                if is_version(version) {
+                    return self.run(&["build", &tool, "--version", version]);
+                }
+                let error = "a version looks like 2.1.0".into();
+                self.dialog = Some(Dialog::Version { tool, typed, error });
+            }
+            (Dialog::Version { tool, mut typed, .. }, key) => {
+                if edit(&mut typed, key) {
+                    let error = String::new();
+                    self.dialog = Some(Dialog::Version { tool, typed, error });
+                }
+            }
             (Dialog::Remove { name, mut typed }, key) => match key {
                 KeyCode::Enter if typed == name => return self.run(&["rm", &name, "--force"]),
                 _ => {
@@ -1011,10 +1056,77 @@ impl App {
         None
     }
 
+    /// Shows the tools. Looks up their latest versions, unless that is done.
+    fn open_tools(&mut self) -> Option<Action> {
+        self.dialog = Some(Dialog::Tools(0));
+        let unknown =
+            |i: &&Image| i.published && !matches!(self.latest.get(&i.tool), Some(Some(_)));
+        let tools: Vec<String> =
+            self.images.iter().filter(unknown).map(|i| i.tool.clone()).collect();
+        // One that failed is looked up again.
+        tools.iter().for_each(|t| drop(self.latest.remove(t)));
+        (!tools.is_empty()).then_some(Action::LookUp(tools))
+    }
+
+    fn tools_key(&mut self, i: usize, key: KeyCode) {
+        let i = i.min(self.images.len().saturating_sub(1));
+        let last = self.images.len().saturating_sub(1);
+        let image = self.images.get(i);
+        self.dialog = Some(Dialog::Tools(match key {
+            KeyCode::Up | KeyCode::Char('k') => i.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => (i + 1).min(last),
+            _ => i,
+        }));
+        match key {
+            KeyCode::Esc | KeyCode::Char('q') => self.dialog = None,
+            KeyCode::Char('p') => self.ask(
+                "prune",
+                "Remove the images of old tool versions and untagged ones? Those that a container still uses are kept.".into(),
+                "remove them",
+                Action::Run(vec!["prune".into()]),
+            ),
+            KeyCode::Char('b') => self.ask_build(i),
+            KeyCode::Char('v') => {
+                let version = |i: &Image| Dialog::Version {
+                    tool: i.tool.clone(),
+                    typed: String::new(),
+                    error: String::new(),
+                };
+                self.dialog = image.map(version).or(self.dialog.take());
+            }
+            _ => {}
+        }
+    }
+
+    fn ask_build(&mut self, i: usize) {
+        let Some(image) = self.images.get(i) else {
+            return;
+        };
+        let tool = &image.tool;
+        // Without a package only a given version can be built.
+        let (what, version) = match (image.published, &image.built) {
+            (true, _) => ("the latest version", None),
+            (false, Some(v)) => (v.as_str(), Some(format!("--version={v}"))),
+            (false, None) => return self.tools_key(i, KeyCode::Char('v')),
+        };
+        let text = format!(
+            "Build {what} of {tool}? This can take minutes. Instances use it after a recreate.\n\nWithout the cache, the Arch packages in the image are updated too."
+        );
+        let choice = |key, what: &str, more: &[&str]| {
+            let mut args = vec!["build".to_string(), tool.clone()];
+            args.extend(version.clone());
+            args.extend(more.iter().map(|a| a.to_string()));
+            (key, format!("yes, {what}"), Action::Run(args))
+        };
+        let choices =
+            vec![choice('y', "build it", &[]), choice('w', "without the cache", &["--refresh"])];
+        self.dialog = Some(Dialog::Ask(Question::new("build", text, choices)));
+    }
+
     fn open_form(&mut self) {
         let Some(tool) = self.tools.first() else {
             if self.loaded {
-                self.message("no tool is built yet; run 'paddock build <tool>' first, e.g. 'paddock build claude'");
+                self.message("no tool is built yet; press T and then b to build one");
             }
             return;
         };
@@ -1437,7 +1549,7 @@ pub mod tests {
     fn create() {
         let mut a = app();
         press(&mut a, "n");
-        assert!(a.dialog.is_none() && a.messages[0].contains("paddock build"));
+        assert!(a.dialog.is_none() && a.messages[0].contains("press T"));
         a.tools = vec![Tool { name: "claude".into(), settings: vec![] }];
         a.place = Place { home: "/home/u".into(), dir: "/home/u/New".into() };
         press(&mut a, "nwEb\n\n\n\n\n");
@@ -1632,6 +1744,47 @@ pub mod tests {
         a.select_next = Some("db".into());
         a.set_rows(rows());
         assert_eq!((names(&a).as_str(), a.name().unwrap().as_str()), ("api db web", "db"));
+    }
+
+    #[test]
+    fn tools() {
+        let image = |tool: &str, built: Option<&str>, published| Image {
+            tool: tool.into(),
+            built: built.map(String::from),
+            published,
+        };
+        let look_up = |t: &str| Some(Action::LookUp(vec![t.into()]));
+        let mut a = app();
+        assert_eq!(press(&mut a, "Tbvj"), None);
+        a.key(KeyCode::Esc.into());
+        a.images = vec![
+            image("claude", Some("2.0.0"), true),
+            image("own", None, false),
+            image("sh", Some("1.0.0"), false),
+        ];
+        assert_eq!(press(&mut a, "T"), look_up("claude"));
+        a.latest.insert("claude".into(), None);
+        press(&mut a, "q");
+        assert_eq!(press(&mut a, "T"), look_up("claude"));
+        a.latest.insert("claude".into(), Some("2.1.0".into()));
+        press(&mut a, "q");
+        assert_eq!(press(&mut a, "T"), None);
+        assert_eq!(press(&mut a, "by"), run(&["build", "claude"]));
+        a.busy = None;
+        assert_eq!(press(&mut a, "Tbw"), run(&["build", "claude", "--refresh"]));
+        a.busy = None;
+        // No version to build is known for this one.
+        assert_eq!(press(&mut a, "Tvb-x\n"), None);
+        assert!(matches!(&a.dialog, Some(Dialog::Version { error, .. }) if !error.is_empty()));
+        a.key(KeyCode::Esc.into());
+        press(&mut a, "T");
+        a.key(KeyCode::Down.into());
+        assert_eq!(press(&mut a, "b1.2.3\n"), run(&["build", "own", "--version", "1.2.3"]));
+        a.busy = None;
+        press(&mut a, "Tjjj");
+        assert_eq!(press(&mut a, "by"), run(&["build", "sh", "--version=1.0.0"]));
+        a.busy = None;
+        assert_eq!(press(&mut a, "Tpy"), run(&["prune"]));
     }
 
     #[test]

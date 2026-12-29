@@ -137,7 +137,7 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>, mouse: bool) -> Res<
     };
     let bell = ctx.cfg("bell") == "yes";
     let mut rang: Option<Instant> = None;
-    let wake = worker::poll(ctx, &tx);
+    let wake = worker::poll(ctx.clone(), &tx);
     let mut logs = Logs::default();
     let mut redraw = true;
     loop {
@@ -145,8 +145,10 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>, mouse: bool) -> Res<
         while let Ok(e) = events.try_recv() {
             redraw = true;
             match e {
-                Event::Instances(rows, tools) => {
+                Event::Latest(tool, latest) => drop(app.latest.insert(tool, latest)),
+                Event::Instances(rows, tools, images) => {
                     app.tools = tools;
+                    app.images = images;
                     app.set_rows(rows);
                     logs.update(&mut app, &tx);
                 }
@@ -191,6 +193,7 @@ fn main_loop(terminal: &mut DefaultTerminal, ctx: Arc<Ctx>, mouse: bool) -> Res<
         };
         match action {
             Some(Action::Quit) => return Ok(()),
+            Some(Action::LookUp(tools)) => worker::look_up(&ctx, tools, &tx),
             Some(Action::Session(args)) => {
                 // Followed again with the next list of instances.
                 logs.followed.clear();

@@ -88,6 +88,9 @@ if [[ "$1 $2" == "exec -it" ]]; then echo "session" >>"$STUB/calls"; exec "{r}/b
 """
     )
     podman.chmod(0o755)
+    curl = r / "bin/curl"
+    curl.write_text("#!/bin/bash\necho '{\"version\":\"9.9.9\"}'\n")
+    curl.chmod(0o755)
     env = {
         "HOME": str(r / "home"), "STUB": str(stub), "TERM": "xterm-256color", "LC_ALL": "C.UTF-8",
         "PATH": f"{r}/bin:{os.environ['PATH']}", "PADDOCK_DATA_DIR": str(HERE.parent / "share"),
@@ -109,6 +112,7 @@ done
     (cfg / "tools/sh/settings/quiet.env").write_text("# Says less\nQUIET=1\n")
     (cfg / "tools/sh/tool.conf").write_text("command=bash\n")
     (cfg / "images").write_text("sh=1.0.0\n")
+    (cfg / "tools/sh/Containerfile").write_text("FROM x\n")
     for i in ("sh:1.0.0", "proxy:latest"):
         (stub / f"img/localhost%paddock-{i}").write_text("built=1\n")
     line = "paddock-access 2026-01-01T00:00:01+0000 10.89.1.2 CONNECT {} 443 {} 1\n"
@@ -211,6 +215,20 @@ done
     time.sleep(0.5)
     t.keys("ry")
     check("r recreates", t.shows("recreated containers"), t.out)
+    time.sleep(0.3)
+    t.keys("T\x1b[B")
+    check("T shows the tools", t.shows("9.9.9"), t.out)
+    t.keys("v")
+    t.shows("Version of sh")
+    t.keys("2.0.0\r")
+    check("v builds a version", t.until(lambda: "sh=2.0.0" in (cfg / "images").read_text()), t.out)
+    check("... which the instance does not use yet", t.shows("version"), t.out)
+    time.sleep(0.3)
+    t.keys("Ry")
+    check("R recreates it", t.shows("recreated containers"), t.out)
+    time.sleep(0.3)
+    t.keys("Tpy")
+    check("p removes old images", t.shows("image(s) removed"), t.out)
     time.sleep(0.3)
     t.keys("la")
     check("l and a ask for a domain", t.shows("add a domain"), t.out)

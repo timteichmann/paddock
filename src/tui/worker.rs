@@ -13,7 +13,7 @@ use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::app::{Row, Setting, Usage};
+use super::app::{Image, Row, Setting, Usage};
 use super::form::Tool;
 use crate::config::{Ctx, Instance};
 use crate::podman;
@@ -23,7 +23,9 @@ use crate::ui::{Context, Res};
 pub enum Event {
     /// What each running instance uses.
     Usage(HashMap<String, Usage>),
-    Instances(Vec<Row>, Vec<Tool>),
+    Instances(Vec<Row>, Vec<Tool>, Vec<Image>),
+    /// Latest version of a tool, None if it could not be found out.
+    Latest(String, Option<String>),
     /// Bytes each instance takes on disk.
     Sizes(HashMap<String, u64>),
     /// A request in the log of an instance, from follower number .1.
@@ -39,6 +41,27 @@ pub enum Event {
 fn tools(ctx: &Ctx) -> Vec<Tool> {
     let built = ctx.list_tools().into_iter().filter(|t| ctx.tool_version(t).is_some());
     built.map(|name| Tool { settings: ctx.list_settings(&name), name }).collect()
+}
+
+/// Every tool there is, with its image.
+fn images(ctx: &Ctx) -> Vec<Image> {
+    let image = |tool: String| Image {
+        built: ctx.tool_version(&tool),
+        published: ctx.load_tool(&tool).is_ok_and(|t| !t.npm_package.is_empty()),
+        tool,
+    };
+    ctx.list_tools().into_iter().map(image).collect()
+}
+
+/// Looks up the latest versions of `tools`.
+pub fn look_up(ctx: &Arc<Ctx>, tools: Vec<String>, tx: &Sender<Event>) {
+    for tool in tools {
+        let (ctx, tx) = (ctx.clone(), tx.clone());
+        thread::spawn(move || {
+            let latest = ctx.look_up_latest(&tool);
+            let _ = tx.send(Event::Latest(tool, latest));
+        });
+    }
 }
 
 /// Settings the tool of `inst` offers, and those that are on.
@@ -137,7 +160,11 @@ pub fn poll(ctx: Arc<Ctx>, tx: &Sender<Event>) -> [Sender<()>; 3] {
     let mut last = HashMap::new();
     [
         every(5, tx.clone(), Box::new(move || Event::Usage(usage(&mut last)))),
-        every(2, tx.clone(), Box::new(move || Event::Instances(rows(&ctx), tools(&ctx)))),
+        every(
+            2,
+            tx.clone(),
+            Box::new(move || Event::Instances(rows(&ctx), tools(&ctx), images(&ctx))),
+        ),
         every(60, tx.clone(), Box::new(|| Event::Sizes(podman::instance_sizes()))),
     ]
 }

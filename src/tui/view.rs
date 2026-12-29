@@ -27,6 +27,7 @@ s  start     x  stop       X  stop all instances
 r  recreate  R  recreate all that need it
 n  new       D  remove the instance, with its login
 h  blocked hosts, once each: Space marks, a allows them
+T  tools: build and update their images, remove old ones
 l p t i      allowlist, packages, settings, details; Esc for the log
              a adds, - removes, Space turns a setting on or off
 In the log:
@@ -57,8 +58,8 @@ const WELCOME: &str = "\
 No instances yet. An instance runs a coding agent in its own container: it sees
 one directory of yours and reaches only the domains you allow. To make one:
 
-  paddock build claude    in a shell, once: builds the images
-  n                       here: asks for the directory and the domains
+  T  shows the tools: b builds the images of one, once
+  n  asks for the directory and the domains
 
 It then shows up here, and Enter starts the agent in it. 'paddock doctor' checks
 that this host has what paddock needs.";
@@ -459,6 +460,38 @@ fn dialog(f: &mut Frame, app: &mut App, d: &Dialog) {
         }
         Dialog::Help => (" keys ".into(), plain(HELP)),
         Dialog::Filter(_) => return,
+        Dialog::Version { tool, typed, error } => (
+            " build a version ".into(),
+            plain(&format!(
+                "Version of {tool} to build. This can take minutes:\n\n{typed}_\n{error}\nEnter  build\nEsc    cancel"
+            )),
+        ),
+        Dialog::Tools(selected) => {
+            let mut lines: Vec<Line> = app
+                .images
+                .iter()
+                .enumerate()
+                .map(|(i, image)| {
+                    let built = image.built.as_deref().unwrap_or("not built");
+                    let latest = match app.latest.get(&image.tool) {
+                        _ if !image.published => String::new(),
+                        None => "looking up the latest ...".into(),
+                        Some(None) => "latest unknown".into(),
+                        Some(Some(v)) if Some(v) == image.built.as_ref() => "is the latest".into(),
+                        Some(Some(v)) => format!("latest {v}"),
+                    };
+                    let l = Line::from(format!("{:<16}{built:<16}{latest}", image.tool));
+                    if i == *selected { l.reversed() } else { l }
+                })
+                .collect();
+            if lines.is_empty() {
+                lines.push("no tools".into());
+            }
+            lines.extend(plain(
+                "\nb    build or update it\nv    build another version\np    remove old images\nEsc  close",
+            ));
+            (" tools ".into(), lines)
+        }
         Dialog::Request(text) => (" request ".into(), plain(text)),
         Dialog::Ask(q) => {
             let choices = q.choices.iter().map(|(k, what, _)| format!("{k}  {what}"));
@@ -512,6 +545,10 @@ fn dialog(f: &mut Frame, app: &mut App, d: &Dialog) {
             Dialog::Ask(q) => i.checked_sub(texts.len() - q.choices.len() - 1).map(Target::Answer),
             Dialog::Create if i < LABELS.len() => Some(Target::Field(i)),
             Dialog::Help => None,
+            Dialog::Tools(_) if i < app.images.len() => Some(Target::Entry(i)),
+            Dialog::Tools(_) if text.starts_with(['b', 'v', 'p']) => {
+                text.chars().next().map(|c| Target::Key(KeyCode::Char(c)))
+            }
             Dialog::Request(_) if text.starts_with("a  ") => Some(Target::Key(KeyCode::Char('a'))),
             _ if text.starts_with("Enter  ") => Some(Target::Key(KeyCode::Enter)),
             _ if text.starts_with("Esc  ") => Some(Target::Key(KeyCode::Esc)),
@@ -535,7 +572,7 @@ mod tests {
     use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
     use super::super::app::tests::{access, app, press};
-    use super::super::app::{Action, Usage};
+    use super::super::app::{Action, Image, Usage};
     use super::super::form::Tool;
     use super::*;
 
@@ -754,6 +791,26 @@ mod tests {
         assert!(s.contains("CHECK") && s.contains("1 warn now   /home"), "{s}");
     }
 
+    fn image(tool: &str, built: Option<&str>) -> Image {
+        Image { tool: tool.into(), built: built.map(String::from), published: true }
+    }
+
+    #[test]
+    fn tools() {
+        let mut a = app();
+        a.images = vec![image("claude", Some("2.0.0")), image("codex", None)];
+        a.latest.insert("claude".into(), Some("2.1.0".into()));
+        press(&mut a, "T");
+        let s = screen(&mut a, 90, 20);
+        println!("{s}");
+        assert!(s.contains("claude          2.0.0           latest 2.1.0"));
+        assert!(s.contains("codex           not built       looking up"));
+        let click = MouseEventKind::Down(MouseButton::Left);
+        mouse(&mut a, click, "codex ");
+        mouse(&mut a, click, "b    build");
+        assert!(screen(&mut a, 90, 20).contains("the latest version of codex"));
+    }
+
     #[test]
     fn sizes() {
         assert_eq!([None, Some(&0), Some(&1_960_000_000)].map(size), ["-", "0.0 GB", "2.0 GB"]);
@@ -812,10 +869,11 @@ mod tests {
         for (w, h) in [(1, 1), (10, 5), (40, 10), (200, 60)] {
             for keys in [
                 "", "?", "m", "x", "a", "h", "h a", "/", "/ex", "\t/ex", "\t^\n", "Y", "r", "D",
-                "l", "la", "p", "pa", "p-", "i", "t", "t ", "n", "q", "\n",
+                "l", "la", "p", "pa", "p-", "i", "T", "Tb", "TV", "Tp", "t", "t ", "n", "q", "\n",
             ] {
                 let mut a = app();
                 a.tools = vec![Tool { name: "claude".into(), settings: vec![] }];
+                a.images = vec![image("claude", Some("2.0.0"))];
                 a.add_access("api", access("CONNECT example.com 443 TCP_DENIED 403"));
                 press(&mut a, keys);
                 screen(&mut a, w, h);
@@ -824,6 +882,6 @@ mod tests {
         let mut a = App::new();
         assert!(screen(&mut a, 80, 24).contains("loading"));
         a.set_rows(Vec::new());
-        assert!(screen(&mut a, 80, 24).contains("paddock build claude"));
+        assert!(screen(&mut a, 80, 24).contains("b builds the images"));
     }
 }
