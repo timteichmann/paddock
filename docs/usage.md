@@ -84,14 +84,15 @@ off. `paddock attach` never uses them.
 | `F6` | go to the other pane; opens a new shell if you left the last one |
 | `F7` | show only this pane, or both again |
 | `F8` | close the session: ends the agent and returns to the TUI, after a question |
-| `F12` | the prefix for the other keys of tmux: `F12` `[` scrolls, `q` ends that |
+| `F12` | `F12` `[` or `F12` `PgUp` scrolls, `q` ends that. tmux's other keys are off: they could go to the host's shell without the check below |
 
 - The right pane is **not** in the sandbox. It is marked `host: <name>` in red, and so is every
   pane but that of the agent, which is marked `paddock container: <name>` in green. The last line names the active one. See [Security](security.md) before you run what the agent wrote.
 - Each time before the shell opens, the workspace is checked (as with `c`). If there are
   warnings, the pane shows them and asks first, as a prompt may already run git.
 - The workspace is checked again each time you go to that pane (`F6` or a click), as the agent
-  may have changed it since. New warnings are shown first; anything but `y` goes back.
+  may have changed it since. New warnings are shown first, and old ones again if the config or
+  hooks of a repository they name have changed; anything but `y` goes back.
 - If you make the terminal narrower than `split_width`, only one pane is shown. A shell that
   you left does not open again by itself; press `F6`.
 - When the agent ends, `Enter` returns to the TUI. `F8` needs no `Enter`, unless there are
@@ -106,7 +107,8 @@ off. `paddock attach` never uses them.
 - Relative entries of `PATH`, such as `.`, are left out there, as the agent could put
   programs into the workspace.
 - paddock's tmux is separate from yours and ignores `~/.tmux.conf`. To change it, copy
-  `tmux.conf` from the data dir to `~/.config/paddock/tmux.conf`.
+  `tmux.conf` from the data dir to `~/.config/paddock/tmux.conf`. Your copy does not get
+  fixes of later versions, so compare it after an update.
 
 ## Sessions
 

@@ -451,6 +451,11 @@ def split(tmp):
     # Nor from the menu of the right button.
     bound = [k for k in tmux("list-keys").splitlines() if "paste-buffer" in k or "MouseDown3Pane" in k]
     check("... by no other key", not bound, bound)
+    # Others would go to the host without a check of the workspace.
+    prefix = [k.split()[3] for k in tmux("list-keys", "-T", "prefix").splitlines()]
+    check("F12 has only the keys to scroll", sorted(prefix) == ["F12", "PPage", "["], prefix)
+    menus = [k for k in tmux("list-keys", "-T", "root").splitlines() if "MouseDown3" in k]
+    check("... and the status line no menu", not menus, menus)
     t.resize(100)
     check("a narrow terminal shows one pane", panes(["agent zoomed", "host* zoomed"]), t.out)
     t.keys(F6)
