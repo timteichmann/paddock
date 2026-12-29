@@ -14,6 +14,11 @@ tests/distro.sh arch-pkg     # build, namcap, install and remove the Arch packag
 tests/acceptance.sh          # full suite on this host, after `paddock build claude`
 ```
 
+Tests must not depend on time: no `sleep` and no "nothing came for 0.3 s". Wait for
+what shows that something happened, such as output, a line in a log or the end of a
+process, and to show that nothing happens, for the result of something later. Time
+limits are only there to end a test that would hang.
+
 GitHub Actions (`.github/workflows/ci.yml`) runs all but the acceptance tests on
 pushes to `main` and pull requests; start the workflow by hand with `acceptance`
 checked to run those too.
