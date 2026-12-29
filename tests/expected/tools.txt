@@ -24,7 +24,7 @@ Usage: paddock <command> [args]
   stop <name> | --all                                 stop agent and proxy
   check <name>                                        check the workspace before using git on the host
   rm <name> [--force]                                 remove instance (workspace kept)
-  recreate <name> | --all                             recreate containers (e.g. after build)
+  recreate <name>... | --all                          recreate containers (e.g. after build)
   list                                                list instances
   tui                                                 instances and proxy log on one screen;
                                                       also without a command, on a terminal

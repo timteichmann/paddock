@@ -11,7 +11,7 @@
 | `attach <name> [--yolo] [-- tool args]` | runs the tool's command; starts the instance if needed, see [Sessions](#sessions). `--yolo` adds the tool's `yolo_args` (for Claude Code `--dangerously-skip-permissions`) and prints a warning |
 | `shell <name>` | bash in the agent as the unprivileged user |
 | `rm <name> [--force]` | removes containers, networks, home volume and config. Never touches the workspace |
-| `recreate <name>` | recreates containers, e.g. after `build` of a new version. Keeps the home volume (login) |
+| `recreate <name>...` | recreates containers, e.g. after `build` of a new version. Keeps the home volume (login). With several names it continues past failures, like `--all` |
 | `recreate --all` | recreates every instance; continues past failures and exits 1 if any. Like `recreate <name>`, it ends running sessions and leaves the instances stopped |
 | `list` | name, state, tool, number of extra domains and packages, workspace |
 | `domains <name> list\|add\|rm\|edit` | live reload via `squid -k reconfigure`, no restarts |

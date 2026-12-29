@@ -179,8 +179,8 @@ s_failures() {
   done
   fail 'start pd-a-proxy'; p start a
   fail 'stop -t 5 pd-a'; p start a; p start b; p stop --all; p stop a
-  fail 'create --name pd-a-agent'; p recreate --all
-  fail ''; p start a; p recreate a
+  fail 'create --name pd-a-agent'; p recreate --all; p recreate b a b; p recreate b gone
+  fail ''; p start a; p recreate a; p recreate a b
   del "$STUB/net/pd-a-ext"; p recreate a
   del "$STUB/vol/pd-a-home" "$STUB/net/pd-a-int"; p start a; p recreate a
   del "$STUB/img/localhost%paddock-proxy:latest"; p recreate a

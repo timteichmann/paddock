@@ -87,9 +87,13 @@ _paddock() {
       esac ;;
     start|shell|check)
       ((n == 1)) && list=$(_paddock_instances) ;;
-    stop|recreate)
+    stop)
       opts="--all"
       ((n == 1)) && list=$(_paddock_instances) ;;
+    recreate)
+      opts="--all"
+      # Offer only instances not already given.
+      list=$(_paddock_instances | grep -vxF -f <(printf '%s\n' "${args[@]}")) ;;
     attach)
       opts="--yolo --"
       ((n == 1)) && list=$(_paddock_instances) ;;
