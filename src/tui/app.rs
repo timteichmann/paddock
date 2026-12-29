@@ -91,6 +91,15 @@ pub struct Question {
     pub text: String,
     /// Key, what it means and what it does.
     pub choices: Vec<(char, String, Action)>,
+    /// What Enter answers, an index of `choices`; the one after them is no.
+    pub selected: usize,
+}
+
+impl Question {
+    /// No is selected, so that two keys pressed by accident do nothing either.
+    fn new(title: &'static str, text: String, choices: Vec<(char, String, Action)>) -> Self {
+        Question { title, text, selected: choices.len(), choices }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -372,7 +381,7 @@ impl App {
 
     fn ask(&mut self, title: &'static str, text: String, yes: &str, action: Action) {
         let choices = vec![('y', format!("yes, {yes}"), action)];
-        self.dialog = Some(Dialog::Ask(Question { title, text, choices }));
+        self.dialog = Some(Dialog::Ask(Question::new(title, text, choices)));
     }
 
     /// Asks whether to run `paddock COMMAND <selected instance> ARGS`: "WHAT
@@ -436,14 +445,7 @@ impl App {
             (Dialog::Messages(n), KeyCode::Down | KeyCode::Char('j')) => {
                 self.dialog = Some(Dialog::Messages(n.saturating_sub(1)));
             }
-            (Dialog::Ask(q), KeyCode::Char(c)) if q.choices.iter().any(|(k, ..)| *k == c) => {
-                let action = q.choices.into_iter().find(|(k, ..)| *k == c)?.2;
-                return self.perform(action);
-            }
-            // Back to the form.
-            (Dialog::Ask(q), KeyCode::Char('n') | KeyCode::Esc) if q.title == CREATE => {
-                self.dialog = Some(Dialog::Create);
-            }
+            (Dialog::Ask(q), key) => return self.question_key(q, key),
             (Dialog::Create, key) => {
                 let form = self.form.as_mut()?;
                 match form.key(key, &self.tools) {
@@ -451,10 +453,6 @@ impl App {
                     Outcome::Stay => self.dialog = Some(Dialog::Create),
                     Outcome::Submit => self.ask_create(),
                 }
-            }
-            // Other keys neither answer nor close it.
-            (d @ Dialog::Ask(_), key) if !matches!(key, KeyCode::Char('n') | KeyCode::Esc) => {
-                self.dialog = Some(d);
             }
             (Dialog::Remove { name, mut typed }, key) => match key {
                 KeyCode::Enter if typed == name => return self.run(&["rm", &name, "--force"]),
@@ -492,6 +490,36 @@ impl App {
             }
             // Any other key closes the dialog.
             _ => {}
+        }
+        None
+    }
+
+    fn question_key(&mut self, mut q: Question, key: KeyCode) -> Option<Action> {
+        let no = q.choices.len();
+        let by_letter = q.choices.iter().position(|(k, ..)| key == KeyCode::Char(*k));
+        match key {
+            KeyCode::Enter => {
+                let selected = q.selected;
+                return self.answer(q, selected);
+            }
+            KeyCode::Char('n') | KeyCode::Esc => return self.answer(q, no),
+            _ if by_letter.is_some() => return self.answer(q, by_letter?),
+            KeyCode::Up | KeyCode::Char('k') => q.selected = q.selected.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => q.selected = (q.selected + 1).min(no),
+            // Other keys neither answer nor close it.
+            _ => {}
+        }
+        self.dialog = Some(Dialog::Ask(q));
+        None
+    }
+
+    fn answer(&mut self, mut q: Question, i: usize) -> Option<Action> {
+        if i < q.choices.len() {
+            return self.perform(q.choices.swap_remove(i).2);
+        }
+        if q.title == CREATE {
+            // Back to the form.
+            self.dialog = Some(Dialog::Create);
         }
         None
     }
@@ -636,16 +664,16 @@ impl App {
                     let args = ["domains", &instance, "add", &domain].map(String::from);
                     (key, format!("yes, {domain}{what}"), Action::Run(args.into()))
                 };
-                self.dialog = Some(Dialog::Ask(Question {
-                    title: "allow a domain",
-                    text: format!(
+                self.dialog = Some(Dialog::Ask(Question::new(
+                    "allow a domain",
+                    format!(
                         "Let '{instance}' reach {host}? The agent can then also send data to it."
                     ),
-                    choices: vec![
+                    vec![
                         choice('y', "", host.clone()),
                         choice('w', " (with all subdomains)", format!(".{host}")),
                     ],
-                }));
+                )));
             }
         }
     }
@@ -855,12 +883,17 @@ pub mod tests {
         let mut a = app();
         assert_eq!(press(&mut a, "xn"), None);
         // Only the keys that are offered answer.
-        assert_eq!(press(&mut a, "x\n xq"), None);
+        assert_eq!(press(&mut a, "x xq"), None);
         assert!(matches!(&a.dialog, Some(Dialog::Ask(q)) if q.title == "stop"));
         a.key(KeyCode::Esc.into());
         assert_eq!(a.dialog, None);
         assert_eq!(press(&mut a, "s"), None);
         press(&mut a, "n");
+        // Enter is no, unless yes was selected.
+        assert_eq!((press(&mut a, "x\n"), a.dialog.clone()), (None, None));
+        assert_eq!((press(&mut a, "x^^vv\n"), a.dialog.clone()), (None, None));
+        assert_eq!(press(&mut a, "xk\n"), run(&["stop", "api"]));
+        a.busy = None;
         assert_eq!(press(&mut a, "xy"), run(&["stop", "api"]));
         assert_eq!(press(&mut a, "sy"), None);
         assert!(a.messages.last().unwrap().contains("still running"));
@@ -880,11 +913,14 @@ pub mod tests {
         press(&mut a, "a");
         // A request that arrives now must not change what is confirmed.
         a.add_access(access("CONNECT evil.org 443 TCP_DENIED 403"));
-        assert_eq!(press(&mut a, "\nq"), None);
+        assert_eq!(press(&mut a, " q"), None);
         assert_eq!(press(&mut a, "y"), run(&["domains", "api", "add", "new.example.com"]));
         a.busy = None;
         press(&mut a, "a");
         assert_eq!(press(&mut a, "w"), run(&["domains", "api", "add", ".new.example.com"]));
+        a.busy = None;
+        press(&mut a, "a");
+        assert_eq!(press(&mut a, "^^\n"), run(&["domains", "api", "add", "new.example.com"]));
     }
 
     #[test]

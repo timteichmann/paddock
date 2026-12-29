@@ -37,7 +37,7 @@ End          follow the log again
 m            all messages
 q            quit; instances keep running
 
-Actions ask first: y is yes, n or Esc is no.";
+Actions ask first: y or n, or Up/Down and Enter. Esc is no.";
 
 /// Shown below the mascot.
 const VERSION: &str = concat!("paddock ", env!("CARGO_PKG_VERSION"));
@@ -312,9 +312,13 @@ fn status(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(line, area);
 }
 
+fn plain(text: &str) -> Vec<Line<'static>> {
+    text.split('\n').map(|l| Line::from(l.to_string())).collect()
+}
+
 fn dialog(f: &mut Frame, app: &App, d: &Dialog) {
     let screen = f.area();
-    let (title, text) = match d {
+    let (title, lines): (String, Vec<Line>) = match d {
         Dialog::Messages(up) => {
             f.render_widget(Clear, screen);
             let b = block(" messages - Up/Down to scroll, any other key closes ".into(), true);
@@ -336,19 +340,25 @@ fn dialog(f: &mut Frame, app: &App, d: &Dialog) {
             let enter = if last { "create" } else { "next" };
             let (hint, error) = (form.hint(&app.tools), &form.error);
             let keys = format!("Enter  {enter}     Up/Down  other field     Esc  close");
-            (" new instance ".into(), format!("{text}\n{hint}\n{error}\n{keys}"))
+            (" new instance ".into(), plain(&format!("{text}\n{hint}\n{error}\n{keys}")))
         }
-        Dialog::Help => (" keys ".into(), HELP.to_string()),
+        Dialog::Help => (" keys ".into(), plain(HELP)),
         Dialog::Ask(q) => {
-            let choices: String =
-                q.choices.iter().map(|(k, what, _)| format!("{k}  {what}\n")).collect();
-            (format!(" {} ", q.title), format!("{}\n\n{choices}n  no", q.text))
+            let choices = q.choices.iter().map(|(k, what, _)| format!("{k}  {what}"));
+            let choices = choices.chain(["n  no".into()]).enumerate().map(|(i, l)| {
+                let l = Line::from(l);
+                if i == q.selected { l.reversed() } else { l }
+            });
+            let mut lines = plain(&q.text);
+            lines.push(Line::default());
+            lines.extend(choices);
+            (format!(" {} ", q.title), lines)
         }
         Dialog::Remove { name, typed } => (
             " remove ".into(),
-            format!(
+            plain(&format!(
                 "Remove '{name}'? This deletes its home volume with the login and the agent's history, and its configuration. The workspace is kept.\n\nType the name to confirm: {typed}_\n\nEnter  remove\nEsc    cancel"
-            ),
+            )),
         ),
         Dialog::Add { pane, instance, typed, error } => {
             let (title, text) = match pane {
@@ -365,16 +375,18 @@ fn dialog(f: &mut Frame, app: &App, d: &Dialog) {
                     ),
                 ),
             };
-            (title.into(), format!("{text}\n\n{typed}_\n{error}\nEnter  add\nEsc    cancel"))
+            let text = format!("{text}\n\n{typed}_\n{error}\nEnter  add\nEsc    cancel");
+            (title.into(), plain(&text))
         }
     };
     let width = 74.min(screen.width);
-    let height = wrapped_lines(text.split('\n'), width.saturating_sub(2));
+    let texts: Vec<String> = lines.iter().map(Line::to_string).collect();
+    let height = wrapped_lines(texts.iter().map(String::as_str), width.saturating_sub(2));
     let height = (height as u16 + 2).min(screen.height);
     let area =
         Rect { x: (screen.width - width) / 2, y: (screen.height - height) / 2, width, height };
     f.render_widget(Clear, area);
-    let p = Paragraph::new(text).wrap(Wrap { trim: false });
+    let p = Paragraph::new(lines).wrap(Wrap { trim: false });
     f.render_widget(p.block(block(title, true)), area);
 }
 

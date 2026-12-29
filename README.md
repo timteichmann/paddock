@@ -176,7 +176,8 @@ proxy log of the selected one. `Tab` switches between the two, `?` shows all key
   running.
 
 So that a key pressed by accident does nothing, all actions ask first: `y` is yes, `n`
-or `Esc` is no, and other keys do nothing. `Ctrl-C` quits at once.
+or `Esc` is no. Or select the answer with `Up`/`Down` (`k`/`j`) and press `Enter`; at
+first, no is selected. Other keys do nothing. `Ctrl-C` quits at once.
 
 `SIZE` is what the instance takes on disk: its image, what the containers wrote and
 the home volume. It is counted once a minute. Instances of the same tool version share
