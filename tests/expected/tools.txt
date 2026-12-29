@@ -1,0 +1,189 @@
+$ paddock tools
+TOOL         IMAGE        DEFINITION
+claude       2.0.0        DATA/tools/claude
+-> 0
+$ paddock tools
+TOOL         IMAGE        DEFINITION
+claude       2.0.0        DATA/tools/claude
+mine         (not built)  ROOT/home/.config/paddock/tools/mine
+-> 0
+$ paddock build mine
+paddock: error: tool 'mine' has no npm_package to resolve the latest version from; pass --version X
+-> 1
+$ paddock help
+paddock VERSION - isolated coding-agent instances on rootless Podman
+
+Usage: paddock <command> [args]
+
+  create <tool> <name> <path> [--domains d1,d2,...]   create an instance (not started)
+         [--packages p1,p2,...]                       ... with extra pacman packages
+         [--settings s1,s2,...]                       ... with tool settings on
+  start <name>                                        start proxy, then agent; keeps running
+  attach <name> [--yolo] [-- tool args]               run the tool in /workspace
+  shell <name>                                        bash in the agent container
+  stop <name> | --all                                 stop agent and proxy
+  check <name>                                        check the workspace before using git on the host
+  rm <name> [--force]                                 remove instance (workspace kept)
+  recreate <name> | --all                             recreate containers (e.g. after build)
+  list                                                list instances
+  tui                                                 instances and proxy log on one screen
+  domains <name> list|add|rm|edit [domain...]         manage the instance allowlist
+  packages <name> list|add|rm|edit [package...]       manage the instance's extra packages
+  settings <name> list|on|off [setting...]            turn tool settings on or off (e.g. remote-control)
+  logs <name> [-f] [-n N] [--raw]                     proxy log of allowed/denied requests
+  build <tool> [--version X] [--refresh]              build proxy, base and tool images
+  prune                                               remove old images no instance uses
+  tools                                               list available tools
+  doctor                                              check that this host can run paddock
+  purge [--force] [--keep-images]                     remove all instances, images and config
+
+Tools:   claude mine
+Config:  ROOT/home/.config/paddock (a file here overrides the data dir file at the same path)
+Data:    DATA
+Domains: example.com (exact) or .example.com (domain + subdomains).
+-> 0
+$ paddock create mine m ROOT/ws/m --settings s-1
+paddock: created mine instance 'm' (workspace ROOT/ws/m). Start it with: paddock start m
+-> 0
+$ paddock settings m list
+s-1                  on   Sets B
+-> 0
+$ paddock attach m --yolo
+paddock: error: tool 'mine' has no --yolo mode (yolo_args is empty)
+-> 1
+$ paddock attach m -- x
+tool: <mine> <x>
+paddock: instance 'm' stopped (last session ended)
+-> 3
+$ paddock recreate m
+paddock: error: ROOT/home/.config/paddock/tools/mine/env:1: expected KEY=VALUE
+-> 1
+$ paddock recreate m
+paddock: error: ROOT/home/.config/paddock/tools/mine/env:1: invalid variable name '1A'
+-> 1
+$ paddock recreate m
+paddock: error: ROOT/home/.config/paddock/tools/mine/env:1: invalid variable name ' A'
+-> 1
+$ paddock recreate m
+paddock: error: ROOT/home/.config/paddock/tools/mine/tool.conf: invalid protect_paths entry 'a/b' (a file or dir/ directly in the workspace, not .git)
+-> 1
+$ paddock recreate m
+paddock: error: ROOT/home/.config/paddock/tools/mine/tool.conf: invalid protect_paths entry '.git' (a file or dir/ directly in the workspace, not .git)
+-> 1
+$ paddock recreate m
+paddock: error: ROOT/home/.config/paddock/tools/mine/tool.conf: invalid protect_paths entry '../x' (a file or dir/ directly in the workspace, not .git)
+-> 1
+$ paddock recreate m
+paddock: recreated containers for 'm' with localhost/paddock-mine:1.0.0 (home volume kept)
+-> 0
+$ paddock recreate m
+paddock: error: ROOT/home/.config/paddock/tools/mine/tool.conf:1: unknown setting 'x'
+-> 1
+$ paddock recreate m
+paddock: error: ROOT/home/.config/paddock/tools/mine/tool.conf: command is required
+-> 1
+=== podman
+network create --internal --disable-dns -o isolate=true --label paddock.instance=m pd-m-int 
+network create -o isolate=true --label paddock.instance=m pd-m-ext 
+volume create --label paddock.instance=m pd-m-home 
+create --name pd-m-proxy --label paddock.instance=m --init --stop-timeout 5 --userns=keep-id --user UID:GID --cap-drop=ALL --security-opt=no-new-privileges --memory=256m --cpus=0.5 --pids-limit=256 --hostname pd-m-proxy --network pd-m-int:ip=10.89.1.254 --network pd-m-ext --read-only --tmpfs /tmp:rw\,mode=1777\,size=64m -v ROOT/home/.config/paddock/instances/m/proxy:/etc/paddock:ro localhost/paddock-proxy:latest 
+create --name pd-m-agent --label paddock.instance=m --init --stop-timeout 5 --userns=keep-id --user UID:GID --cap-drop=ALL --security-opt=no-new-privileges --memory=4g --cpus=8 --pids-limit=2048 --label paddock.tool=mine --label paddock.packages= --label paddock.settings=s-1 --hostname m --network pd-m-int --dns=none --add-host pd-m-proxy:10.89.1.254 -v pd-m-home:/home/agent:U -v ROOT/ws/m:/workspace:bind --label paddock.protected= -w /workspace -e HOME=/home/agent -e HTTPS_PROXY=http://pd-m-proxy:3128 -e https_proxy=http://pd-m-proxy:3128 -e HTTP_PROXY=http://pd-m-proxy:3128 -e http_proxy=http://pd-m-proxy:3128 -e NO_PROXY=localhost\,127.0.0.1 -e no_proxy=localhost\,127.0.0.1 -e NODE_USE_ENV_PROXY=1 -e A=2 -e C=3 -e PADDOCK_INSTANCE=m -e PADDOCK_TOOL=mine localhost/paddock-mine:1.0.0 sleep infinity 
+start pd-m-proxy 
+start pd-m-agent 
+exec -i -w /workspace -e PADDOCK_SESSION=ID pd-m-agent mine x 
+stop -t 5 pd-m-agent 
+stop -t 5 pd-m-proxy 
+rm -f -t 5 pd-m-agent 
+rm -f -t 5 pd-m-proxy 
+create --name pd-m-proxy --label paddock.instance=m --init --stop-timeout 5 --userns=keep-id --user UID:GID --cap-drop=ALL --security-opt=no-new-privileges --memory=256m --cpus=0.5 --pids-limit=256 --hostname pd-m-proxy --network pd-m-int:ip=10.89.1.254 --network pd-m-ext --read-only --tmpfs /tmp:rw\,mode=1777\,size=64m -v ROOT/home/.config/paddock/instances/m/proxy:/etc/paddock:ro localhost/paddock-proxy:latest 
+create --name pd-m-agent --label paddock.instance=m --init --stop-timeout 5 --userns=keep-id --user UID:GID --cap-drop=ALL --security-opt=no-new-privileges --memory=4g --cpus=8 --pids-limit=2048 --label paddock.tool=mine --label paddock.packages= --label paddock.settings=s-1 --hostname m --network pd-m-int --dns=none --add-host pd-m-proxy:10.89.1.254 -v pd-m-home:/home/agent:U -v ROOT/ws/m:/workspace:bind -v ROOT/ws/m/ok2:/workspace/ok2:ro\,bind --label paddock.protected=ok2 -w /workspace -e HOME=/home/agent -e HTTPS_PROXY=http://pd-m-proxy:3128 -e https_proxy=http://pd-m-proxy:3128 -e HTTP_PROXY=http://pd-m-proxy:3128 -e http_proxy=http://pd-m-proxy:3128 -e NO_PROXY=localhost\,127.0.0.1 -e no_proxy=localhost\,127.0.0.1 -e NODE_USE_ENV_PROXY=1 -e C=3 -e PADDOCK_INSTANCE=m -e PADDOCK_TOOL=mine localhost/paddock-mine:1.0.0 sleep infinity 
+=== files
+-rw-r--r-- ROOT/home/.config/paddock/images -> 
+-rw-r--r-- ROOT/home/.config/paddock/instances/m/domains.txt -> 
+-rw-r--r-- ROOT/home/.config/paddock/instances/m/packages.txt -> 
+-rw-r--r-- ROOT/home/.config/paddock/instances/m/proxy/allowlist.txt -> 
+-rw-r--r-- ROOT/home/.config/paddock/instances/m/proxy/squid.conf -> 
+-rw-r--r-- ROOT/home/.config/paddock/instances/m/session.lock -> 
+-rw-r--r-- ROOT/home/.config/paddock/instances/m/settings.txt -> 
+-rw-r--r-- ROOT/home/.config/paddock/instances/m/tool -> 
+-rw-r--r-- ROOT/home/.config/paddock/instances/m/workspace -> 
+-rw-r--r-- ROOT/home/.config/paddock/tools/mine/env -> 
+-rw-r--r-- ROOT/home/.config/paddock/tools/mine/settings/s-1.env -> 
+-rw-r--r-- ROOT/home/.config/paddock/tools/mine/tool.conf -> 
+drwx------ ROOT/home/.config/paddock/instances -> 
+drwxr-xr-x ROOT/home/.config/paddock/instances/m -> 
+drwxr-xr-x ROOT/home/.config/paddock/instances/m/proxy -> 
+drwxr-xr-x ROOT/home/.config/paddock/tools -> 
+drwxr-xr-x ROOT/home/.config/paddock/tools/mine -> 
+drwxr-xr-x ROOT/home/.config/paddock/tools/mine/settings -> 
+drwxr-xr-x ROOT/ws/m -> 
+drwxr-xr-x ROOT/ws/m/ok2 -> 
+--- ROOT/home/.config/paddock/images
+claude=2.0.0
+mine=1.0.0
+--- ROOT/home/.config/paddock/instances/m/domains.txt
+# extra domains for instance m (example.com or .example.com)
+--- ROOT/home/.config/paddock/instances/m/packages.txt
+# extra pacman packages for instance m, built into its own image
+--- ROOT/home/.config/paddock/instances/m/proxy/allowlist.txt
+# generated by paddock: domains.txt + tools/mine/domains.txt + instances/m/domains.txt
+paddock.invalid
+--- ROOT/home/.config/paddock/instances/m/proxy/squid.conf
+# generated by paddock for instance 'm' - do not edit, regenerated on start
+# and on every 'paddock domains' change.
+
+# Listen on the internal network only.
+http_port 10.89.1.254:3128
+icp_port 0
+htcp_port 0
+
+pid_filename /tmp/squid.pid
+coredump_dir /tmp
+cache deny all
+cache_mem 8 MB
+via off
+forwarded_for delete
+httpd_suppress_version_string on
+shutdown_lifetime 1 seconds
+logfile_rotate 0
+
+logformat paddock paddock-access %{%Y-%m-%dT%H:%M:%S%z}tl %>a %rm %>rd %>rP %Ss %>Hs
+access_log stdio:/dev/stdout paddock
+cache_log /dev/stderr
+
+acl agent_net src 10.89.1.0/24
+acl allowlist dstdomain -n "/etc/paddock/allowlist.txt"
+acl CONNECT method CONNECT
+acl port_https port 443
+acl port_http port 80
+acl proto_http proto HTTP
+# Loopback, "this network", RFC 1918, CGNAT, link-local, IETF/test/benchmark
+# ranges, multicast/reserved; IPv6 loopback/unspecified, NAT64, ULA, link-local,
+# documentation, multicast. No ::ffff:0:0/96: with IPv6 on, Squid stores IPv4
+# addresses v4-mapped, so that entry equals 0.0.0.0/0 and would deny every IPv4
+# destination. Mapped addresses are matched by the IPv4 entries instead.
+acl forbidden_dst dst 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.88.99.0/24 192.168.0.0/16 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 224.0.0.0/4 240.0.0.0/4
+acl forbidden_dst dst ::/128 ::1/128 64:ff9b::/96 64:ff9b:1::/48 fc00::/7 fe80::/10 fec0::/10 2001:db8::/32 ff00::/8
+
+http_access deny !agent_net
+http_access deny !allowlist
+http_access deny CONNECT !port_https
+http_access deny !CONNECT !port_http
+http_access deny !CONNECT !proto_http
+http_access deny forbidden_dst
+http_access allow agent_net
+http_access deny all
+
+--- ROOT/home/.config/paddock/instances/m/settings.txt
+# tool settings that are on for instance m (see paddock settings m list)
+s-1
+--- ROOT/home/.config/paddock/instances/m/tool
+mine
+--- ROOT/home/.config/paddock/instances/m/workspace
+ROOT/ws/m
+--- ROOT/home/.config/paddock/tools/mine/settings/s-1.env
+#  Sets B
+B=
+C=3
+--- ROOT/home/.config/paddock/tools/mine/tool.conf
+yolo_args=1

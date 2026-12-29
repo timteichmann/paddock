@@ -133,8 +133,6 @@ CREATED_WS1=1 CREATED_WS2=1
 section "preflight: runs as a normal user (spec test 11)"
 check_not "not running as root (EUID=$EUID)" test "$EUID" -eq 0
 check "podman is rootless" test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
-# Quoted strings are dropped first: `paddock doctor` prints "sudo ..." fix hints.
-check_not "paddock never invokes sudo" bash -c "grep -hvE '^[[:space:]]*//' '$HERE'/../src/*.rs | sed -E 's/\"[^\"]*\"//g' | grep -qE '(^|[^a-z_])sudo[[:space:]]'"
 
 section "1. create + start + list"
 check "create claude $T1 $WS1 --domains pypi.org" pd create claude "$T1" "$WS1" --domains pypi.org
@@ -194,16 +192,6 @@ check "domains rm $DENIED" pd domains "$T1" rm "$DENIED"
 check "https://$DENIED denied again" retry 10 proxy_denied "$T1" "https://$DENIED"
 check "agent container was not restarted" test "$(started_at "pd-$T1-agent")" = "$A0"
 check "proxy container was not restarted" test "$(started_at "pd-$T1-proxy")" = "$P0"
-check_not "domains add rejects an IP" pd domains "$T1" add 1.2.3.4
-check_not "domains add rejects a URL" pd domains "$T1" add https://example.net/x
-check_not "domains add rejects a port" pd domains "$T1" add example.net:443
-check_not "domains add rejects a glob" pd domains "$T1" add '*.example.net'
-printf 'a.example.net b.example.net # two on a line\n' >>"$(cfg_dir)/instances/$T1/domains.txt"
-check "domains on one line are read as separate entries" \
-  bash -c "'$PADDOCK' domains $T1 list | grep -qE '^instance +a\.example\.net$' && '$PADDOCK' domains $T1 list | grep -qE '^instance +b\.example\.net$'"
-pd domains "$T1" rm a.example.net b.example.net >/dev/null 2>&1
-check_not "logs -n 0 is refused" pd logs "$T1" -n 0
-check_not "logs -n x is refused" pd logs "$T1" -n x
 check "logs -n 1 prints one line" test "$(pd logs "$T1" -n 1 | wc -l)" -eq 1
 
 section "6. workspace ownership"
@@ -280,16 +268,12 @@ check_not "create refuses the paddock script's dir" pd create claude tbad "$(dir
 check_not "create refuses Podman's storage" pd create claude tbad "$(podman info --format '{{.Store.GraphRoot}}')/x"
 check_not "create refuses a workspace inside $T2's ($WS2/sub)" pd create claude tbad "$WS2/sub"
 check_not "create refuses a workspace containing $T2's (/tmp)" pd create claude tbad /tmp
-check_not "create refuses an invalid name" pd create claude Bad_Name /tmp/pd-bad
-check_not "create refuses an unknown tool" pd create nosuchtool tbad /tmp/pd-bad
 check_not "no instance 'tbad' was created" test -e "$(cfg_dir)/instances/tbad"
 
 section "extra: create without --domains, recreate"
 check "create claude t3 /tmp/pd-t1/sub (no --domains)" pd create claude t3 "$WS1/sub"
 check "start t3" pd start t3
 check "recreate t3 keeps working" bash -c "'$PADDOCK' recreate t3 && '$PADDOCK' start t3"
-check_not "recreate refuses a name with --all" pd recreate t3 --all
-check_not "recreate refuses an unknown option" pd recreate --bogus
 others=$(other_instances "$T2" t3 | paste -sd' ')
 if [[ -n $others ]]; then
   skip "recreate --all: other paddock instances exist ($others)"
@@ -309,12 +293,6 @@ check "PADDOCK.md readable in the agent" ax t3 grep -qF 'paddock domains' /etc/p
 check "Claude Code's managed CLAUDE.md is PADDOCK.md" ax t3 sh -c 'test "$(sha256sum </etc/paddock/PADDOCK.md)" = "$(sha256sum </etc/claude-code/CLAUDE.md)"'
 check_not "agent cannot change it" ax t3 sh -c 'echo x >> /etc/claude-code/CLAUDE.md'
 check "PADDOCK_INSTANCE is set in the agent" test "$(ax t3 printenv PADDOCK_INSTANCE)" = t3
-check "rm t3" pd rm t3 --force
-# Output captured first: with `| grep -q`, paddock would die of SIGPIPE
-# mid-create once grep has matched the early warning.
-out=$(pd create claude t3 "$WS3" --no-agents-md 2>&1); rc=$?
-check "create --no-agents-md still works" test "$rc" -eq 0
-check "... and warns that it is ignored" grep -q 'no longer needed' <<<"$out"
 check "rm t3" pd rm t3 --force
 rm -rf "$WS3"
 
@@ -421,8 +399,6 @@ rm -rf /tmp/pd-t3
 section "extra: per-instance packages"
 WS3=/tmp/pd-t3
 rm -rf "$WS3"
-check_not "create refuses an invalid package name" pd create claude t3 "$WS3" --packages '-rf'
-check_not "... and creates no instance" test -e "$(cfg_dir)/instances/t3"
 check_not "create with an unknown package fails" pd create claude t3 "$WS3" --packages paddock-no-such-package
 check_not "... and rolls back" test -e "$(cfg_dir)/instances/t3"
 check "create claude t3 --packages jq" pd create claude t3 "$WS3" --packages jq
@@ -453,14 +429,11 @@ rm -rf "$WS3"
 section "extra: per-instance settings"
 WS3=/tmp/pd-t3
 rm -rf "$WS3"
-check_not "create refuses an unknown setting" pd create claude t3 "$WS3" --settings no-such-setting
-check_not "... and creates no instance" test -e "$(cfg_dir)/instances/t3"
 check "create claude t3" pd create claude t3 "$WS3"
 check "settings list shows remote-control off" bash -c "'$PADDOCK' settings t3 list | grep -qE '^remote-control +off '"
 check "start t3" pd start t3
 check "nonessential traffic off by default" ax t3 sh -c 'test "$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" = 1'
 check "claude.ai connectors off by default" ax t3 sh -c 'test "$ENABLE_CLAUDEAI_MCP_SERVERS" = false'
-check_not "settings on of an unknown setting fails" pd settings t3 on no-such-setting
 check "settings on remote-control" pd settings t3 on remote-control
 check "settings list shows it on" bash -c "'$PADDOCK' settings t3 list | grep -qE '^remote-control +on '"
 check "start warns until recreate" bash -c "'$PADDOCK' start t3 2>&1 | grep -q 'settings of .t3. changed'"

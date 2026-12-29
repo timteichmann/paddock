@@ -4,38 +4,36 @@
 # Scenarios are called by name (SC2317, SC2329), and one writes a script:
 # shellcheck disable=SC2016,SC2317,SC2329
 #
-# Runs the same commands with the Bash version of paddock (tests/reference)
-# and the Rust one, against a podman that only keeps state (podman-stub), and
-# compares output, exit statuses, every podman command that changes
-# something, and the files written. Needs no Podman and no network. Works in
-# a temporary directory with its own $HOME.
+# Runs paddock commands against a podman that only keeps state (podman-stub)
+# and compares what happens with tests/expected: output, exit statuses, every
+# podman command that changes something, and the files written. Needs no Podman
+# and no network. Works in a temporary directory with its own $HOME.
 #
-# Differences that are meant, and not compared:
-# - The tui command is new; its line in the help is left out.
-# - doctor no longer checks for bash and flock.
-# - protect_paths=* is an error; Bash expanded it in the current directory.
-# - After some errors, Bash also printed errors of its own ("line 552: $1:
-#   unbound variable") or "invalid tool name ''".
-# - Rebase todos, commondirs etc. that are no regular files are warned about
-#   (Bash hung on a FIFO), also in worktrees whose name starts with a dot.
+#   tests/scenarios.sh [scenario...]            compare
+#   tests/scenarios.sh --update [scenario...]   save what happens as expected
 #
-#   tests/compare.sh [scenario...]
+# After a change that is meant, run it with --update and review the diff of
+# tests/expected: a flag missing from a "podman create" there is a hole in the
+# sandbox.
 set -uo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-NEW=$(realpath "${PADDOCK:-$HERE/../target/release/paddock}")
-OLD=$HERE/reference/paddock
+PADDOCK=$(realpath "${PADDOCK:-$HERE/../target/release/paddock}")
 PADDOCK_DATA_DIR=$(realpath "$HERE/../share")
+EXPECTED=$HERE/expected
 export LC_ALL=C.UTF-8 PADDOCK_DATA_DIR
-[[ -x $NEW ]] || { echo "$NEW not found; run cargo build --release" >&2; exit 2; }
+umask 022
+[[ -x $PADDOCK ]] || { echo "$PADDOCK not found; run cargo build --release" >&2; exit 2; }
+update=0
+[[ ${1-} != --update ]] || { update=1; shift; }
 
 # ---------------------------------------------------------------- scenarios --
-# $R is the directory of the run, $C the config dir in it, $P the paddock.
+# $R is the directory of the run, $C the config dir in it.
 
 # Runs paddock and shows what it does.
 p() {
   printf '$ paddock'; (($# == 0)) || printf ' %q' "$@"; echo
-  "$P" "$@" 2>&1 </dev/null
+  "$PADDOCK" "$@" 2>&1 </dev/null
   echo "-> $?"
 }
 # Deletes files and directories below $R.
@@ -91,6 +89,7 @@ s_arguments() {
   p logs; p logs a -n 0; p logs a -n x; p logs a -n; p logs a --x
   p build claude --version; p build claude --version latest; p build claude b
   p rm; p rm a b; p rm a --bogus
+  p create claude b "$R/ws/b" --no-agents-md
 }
 
 s_workspaces() {
@@ -108,6 +107,7 @@ s_workspaces() {
   echo '../x' >"$C/instances/b/tool"; p recreate b
   del "$R/ws/a"; mv "$R/ws/a2" "$R/ws/a"
   echo relabel=Z >"$C/config"; p recreate a; p recreate c
+  echo relabel=z >"$C/config"; p recreate a
 }
 
 s_config() {
@@ -147,7 +147,7 @@ s_domains() {
   echo .anthropic.com >"$C/domains.txt"; p domains a rm api.anthropic.com; p domains a list
   fail 'squid -k parse'; p domains a add d.org
   fail 'squid -k reconfigure'; p domains a add e.org
-  fail ''
+  fail ''; p domains a add .f.org xf.org x.f.org; p domains a rm xf.org; p domains a rm x.f.org
   printf 'paddock-access 2026-01-01T00:00:0%d+0000 10.89.1.2 %s h%d.org 443 %s 200\n' \
     1 CONNECT 1 TCP_TUNNEL 2 GET 2 TCP_DENIED 3 PROPFIND 3 NONE >"$STUB/access"
   p logs a; p logs a -n 2; p logs a --tail=9; p logs a --raw; p logs a -f -n 1
@@ -186,13 +186,20 @@ s_failures() {
   del "$STUB/img/localhost%paddock-proxy:latest"; p recreate a
 }
 
+# An instance whose tool file names no tool: it can still be stopped and removed.
+s_gone_tool() {
+  ready; p create claude a "$R/ws/a"; p create claude b "$R/ws/b"; p start a; p start b
+  echo gone >"$C/instances/a/tool"; p stop --all; p list; p start a; p recreate --all; p rm a --force
+}
+
 s_cleanup() {
   ready; p create claude a "$R/ws/a"; p create claude b "$R/ws/b"; p start b
   del "$C/instances/b"; p create claude b "$R/ws/b"; p stop --all
   images other:1.0.0 claude:1.0.0 claude:1.1.0
+  echo built=x >"$STUB/img/localhost%my-paddock-x:1" # not paddock's
   echo localhost/paddock-claude:1.1.0 >"$STUB/in-use"; echo x1 >"$STUB/dangling"
   p prune; p purge --force --keep-images; ls -A "$HOME/.config"; ls -A "$R/ws"
-  p purge --force; p purge --force
+  p purge --force; p purge --force; ls "$STUB/img"
 }
 
 s_build() {
@@ -214,8 +221,8 @@ s_protect() {
 s_git() {
   ready; local w=$R/ws/a g=$R/ws/a/.git; repo "$w"
   p create claude a "$w"; p start a; p check a
-  mkdir -p "$w"/{1/.git,2/3/.git,"n m/x"/{objects,refs}}; echo x >"$w/n m/x/HEAD"; p check a
-  del "$w"/{1,2,"n m"}
+  mkdir -p "$w/2/3/.git"; p check a; del "$w/2"
+  mkdir -p "$w/n m/x"/{objects,refs}; echo x >"$w/n m/x/HEAD"; p check a; del "$w/n m"
   mkdir -p "$g/rebase-merge"; printf 'pick 1\n x rm\n' >"$g/rebase-merge/git-rebase-todo"; p check a
   del "$g/rebase-merge"
   echo 'abc refs/replace/def' >"$g/packed-refs"; p check a; del "$g/packed-refs"
@@ -224,6 +231,36 @@ s_git() {
   mkdir -p "$g/modules/m"; echo >"$g/modules/m/config"; p check a; p stop a; p recreate a; p check a
   del "$g"/{info/grafts,commondir,modules,objects/info,refs}
   ln -s /x "$g/refs"; ln -s /y "$g/objects/info"; p check a
+}
+
+# What counts as a repository, and names that would mess up the terminal.
+s_git_names() {
+  ready; local w=$R/ws/a g=$R/ws/a/.git; repo "$w"; p create claude a "$w"
+  local n
+  mkdir -p "$w/"$'x\r\e[2Ky/.git'
+  for n in $'w\e[2K' .hidden; do mkdir -p "$g/worktrees/$n"; echo /x >"$g/worktrees/$n/commondir"; done
+  p check a
+  del "$w/"$'x\r\e[2Ky' "$g/worktrees"
+  mkdir -p "$w"/{1,2,3,4,5,6,7}/.git
+  p check a | sed 's#[1-7]/\.git#N/.git#g'; del "$w"/[1-7] # which five depends on the file system
+  mkdir -p "$w"/d/{objects,refs}; p check a; echo x >"$w/d/HEAD"; p check a
+  del "$w"/d/{objects,refs}; p check a; echo ../x >"$w/d/commondir"; p check a; del "$w/d"
+  mkdir "$g/rebase-merge"; mkfifo "$g/rebase-merge/git-rebase-todo"; p check a
+}
+
+# Paths in .git/config: those the agent can write to are reported.
+s_git_paths() {
+  ready; local w=$R/ws/a l; repo "$w"; p create claude a "$w"
+  ln -s "$w/real" "$HOME/link"; ln -s /x "$w/out"
+  for l in '[core]\n\thooksPath = .husky/_' "[core]\nhookspath=$w/h" \
+    '[CORE] HooksPath = "my hooks" ; x' '[include]\n\tpath = ../.gitconfig' \
+    '[includeIf "gitdir:~/a]b/"]\n\tpath = ../.gitconfig' \
+    '[core]\n\thooksPath = .git/hooks/../x' '[core]\n\thooksPath = ~/link' '[core]\n\thooksPath = out' \
+    '[core]\n\thooksPath = ~/hooks' '[core]\n\thooksPath = .git/hooks' \
+    '[core]\n\thooksPath = /dev/null' '[core]\n#\thooksPath = .husky' \
+    '[submodule "x"]\n\tpath = lib/x'; do
+    echo "== $l"; echo -e "$l" >"$w/.git/config"; p check a
+  done
 }
 
 s_git_worktrees() {
@@ -249,7 +286,7 @@ s_git_layouts() {
 s_sessions() {
   ready; p create claude a "$R/ws/a"
   p attach a -- --a 'b c' -d; p attach a --yolo -- x; p list
-  echo '$ shell'; "$P" shell a 2>&1 <<<'echo hi; exit 7'; echo "-> $?"
+  echo '$ shell'; "$PADDOCK" shell a 2>&1 <<<'echo hi; exit 7'; echo "-> $?"
   p start a; p shell a; p list; p stop a
   echo stop_on_exit=no >"$C/config"; p shell a; p list; p stop a; del "$C/config"
 }
@@ -257,7 +294,7 @@ s_sessions() {
 # Two sessions: only the last one stops the instance.
 s_two_sessions() {
   ready; p create claude a "$R/ws/a"
-  mkfifo "$R/in"; "$P" shell a <"$R/in" >/dev/null 2>&1 &
+  mkfifo "$R/in"; "$PADDOCK" shell a <"$R/in" >/dev/null 2>&1 &
   local first=$! i
   exec 5>"$R/in"
   for ((i = 0; i < 200; i++)); do
@@ -274,7 +311,7 @@ s_signals() {
   local sig pid i
   for sig in HUP TERM; do
     echo "== $sig"
-    "$P" shell a <"$R/in" >/dev/null 2>&1 & pid=$!
+    "$PADDOCK" shell a <"$R/in" >/dev/null 2>&1 & pid=$!
     exec 5>"$R/in"
     for ((i = 0; i < 200; i++)); do
       [[ $(tail -n1 "$STUB/calls") != *"pd-a-agent bash " ]] || break
@@ -292,7 +329,7 @@ s_terminal() {
   t() {
     local in=$1; shift
     printf '$ paddock'; printf ' %q' "$@"; echo " <<<${in@Q}"
-    printf '%s' "$in" | script -qec "$(printf '%q ' "$P" "$@")" /dev/null 2>&1 | tr -d '\r'
+    printf '%s' "$in" | script -qec "$(printf '%q ' "$PADDOCK" "$@")" /dev/null 2>&1 | tr -d '\r'
     echo "-> ${PIPESTATUS[1]}"
   }
   printf '#!/bin/sh\ncat "$R/new" >"$2"\n' >"$R/bin/ed1"; chmod +x "$R/bin/ed1"
@@ -306,13 +343,20 @@ s_terminal() {
 }
 
 # ------------------------------------------------------------------- driver --
-run_one() { # scenario, "old" or "new", paddock
-  local R=${T:?}/$2/$1 P=$3
+# Replaces what differs between runs and machines; shows control characters.
+normalize() {
+  sed -E "s#$R/tmp/paddock\.[0-9a-f]+(/list\.txt)?#TMP#g; s#$R#ROOT#g; s#$PADDOCK_DATA_DIR#DATA#g
+    s/(PADDOCK_SESSION=|_ )[0-9a-f]{16}/\1ID/g; s/--user $(id -u):$(id -g) /--user UID:GID /
+    s/^paddock [0-9]+\.[0-9]+\.[0-9]+[^ ]*/paddock VERSION/" | cat -v
+}
+
+run_one() { # scenario
+  local R=${T:?}/$1
   local C=$R/home/.config/paddock
   mkdir -p "$R"/{home,tmp,stub,bin}
   ln -s "$HERE/podman-stub" "$R/bin/podman"
   export HOME=$R/home TMPDIR=$R/tmp STUB=$R/stub PATH=$R/bin:$PATH
-  unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_RUNTIME_DIR EDITOR VISUAL
+  unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_RUNTIME_DIR EDITOR VISUAL TERM COLORTERM
   : >"$STUB/.paddock-stub"
   hash -r
   # Never run the scenarios with a real podman.
@@ -324,30 +368,34 @@ run_one() { # scenario, "old" or "new", paddock
     echo "=== files"
     find "$TMPDIR" "$C" "$R/ws" -mindepth 1 -printf '%M %p -> %l\n' 2>/dev/null | sort
     find "$C" -type f -size +0 2>/dev/null | sort | while read -r f; do echo "--- $f"; cat "$f"; done
-  } 2>&1 | sed -E "/^  tui  /d; \#^$OLD: line #d; /^paddock: error: invalid tool name ''\$/d; s#$R/tmp/(paddock|tmp)\.[A-Za-z0-9]+(/list)?#TMP#g; s#$R#ROOT#g; s/(PADDOCK_SESSION=|_ )[0-9a-f]{16}/\1ID/g" >"$T/$1.$2.out"
+  } 2>&1 | normalize >"$T/$1.txt"
 }
 
 T=$(mktemp -d) || exit 2
 trap 'rm -rf -- "${T:?}"' EXIT
-(($#)) || mapfile -t all < <(declare -F | sed -n 's/^declare -f s_//p')
+mapfile -t all < <(declare -F | sed -n 's/^declare -f s_//p')
 (($#)) || set -- "${all[@]}"
 # Every run has its own directory, so they go side by side, one per CPU.
 cpus=$(nproc)
 for s; do
   declare -F "s_$s" >/dev/null || { echo "unknown scenario '$s'" >&2; exit 2; }
-  for v in old new; do
-    while (($(jobs -rp | wc -l) >= cpus)); do wait -n; done
-    if [[ $v == old ]]; then run_one "$s" old "$OLD" & else run_one "$s" new "$NEW" & fi
-  done
+  while (($(jobs -rp | wc -l) >= cpus)); do wait -n; done
+  run_one "$s" &
 done
 wait
 failed=0
 for s; do
-  n=$(grep -c '^-> ' "$T/$s.old.out")
-  if ((n > 0)) && git diff --no-index --no-color --no-ext-diff "$T/$s.old.out" "$T/$s.new.out" >"$T/diff"; then
-    printf '  same    %-14s %d commands\n' "$s" "$n"
+  n=$(grep -c '^-> ' "$T/$s.txt")
+  if ((n == 0)); then
+    printf '  FAIL %-14s ran no commands\n' "$s"; failed=1
+  elif ((update)); then
+    mkdir -p "$EXPECTED"; cp "$T/$s.txt" "$EXPECTED/$s.txt"; printf '  saved %-14s %d commands\n' "$s" "$n"
+  elif [[ ! -f $EXPECTED/$s.txt ]]; then
+    printf '  FAIL %-14s has no expected results; run with --update\n' "$s"; failed=1
+  elif git diff --no-index --no-color --no-ext-diff "$EXPECTED/$s.txt" "$T/$s.txt" >"$T/diff"; then
+    printf '  PASS %-14s %d commands\n' "$s" "$n"
   else
-    printf '  DIFFERS %-14s %d commands\n' "$s" "$n"; sed 's/^/    /' "$T/diff"; failed=1
+    printf '  FAIL %-14s %d commands\n' "$s" "$n"; sed 's/^/    /' "$T/diff"; failed=1
   fi
 done
 exit "$failed"

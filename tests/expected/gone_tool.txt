@@ -1,0 +1,142 @@
+$ paddock create claude a ROOT/ws/a
+paddock: created claude instance 'a' (workspace ROOT/ws/a). Start it with: paddock start a
+-> 0
+$ paddock create claude b ROOT/ws/b
+paddock: created claude instance 'b' (workspace ROOT/ws/b). Start it with: paddock start b
+-> 0
+$ paddock start a
+paddock: instance 'a' is running
+-> 0
+$ paddock start b
+paddock: instance 'b' is running
+-> 0
+$ paddock stop --all
+paddock: error: unknown tool 'gone' (available: claude)
+paddock: warning: stopping 'a' or checking its workspace failed
+paddock: instance 'b' stopped
+paddock: error: 1 instance(s) with errors
+-> 1
+$ paddock list
+NAME                             STATE      TOOL       DOMAINS PKGS  WORKSPACE
+a                                created    gone       0       0     ROOT/ws/a
+b                                created    claude     0       0     ROOT/ws/b
+-> 0
+$ paddock start a
+paddock: error: unknown tool 'gone' (available: claude)
+-> 1
+$ paddock recreate --all
+paddock: error: unknown tool 'gone' (available: claude)
+paddock: warning: could not recreate 'a'
+paddock: recreated containers for 'b' with localhost/paddock-claude:2.0.0 (home volume kept)
+paddock: error: 1 instance(s) not recreated
+-> 1
+$ paddock rm a --force
+paddock: removed instance 'a' (workspace ROOT/ws/a untouched)
+-> 0
+=== podman
+network create --internal --disable-dns -o isolate=true --label paddock.instance=a pd-a-int 
+network create -o isolate=true --label paddock.instance=a pd-a-ext 
+volume create --label paddock.instance=a pd-a-home 
+create --name pd-a-proxy --label paddock.instance=a --init --stop-timeout 5 --userns=keep-id --user UID:GID --cap-drop=ALL --security-opt=no-new-privileges --memory=256m --cpus=0.5 --pids-limit=256 --hostname pd-a-proxy --network pd-a-int:ip=10.89.1.254 --network pd-a-ext --read-only --tmpfs /tmp:rw\,mode=1777\,size=64m -v ROOT/home/.config/paddock/instances/a/proxy:/etc/paddock:ro localhost/paddock-proxy:latest 
+create --name pd-a-agent --label paddock.instance=a --init --stop-timeout 5 --userns=keep-id --user UID:GID --cap-drop=ALL --security-opt=no-new-privileges --memory=4g --cpus=8 --pids-limit=2048 --label paddock.tool=claude --label paddock.packages= --label paddock.settings= --hostname a --network pd-a-int --dns=none --add-host pd-a-proxy:10.89.1.254 -v pd-a-home:/home/agent:U -v ROOT/ws/a:/workspace:bind -v ROOT/ws/a/.claude:/workspace/.claude:ro\,bind --label paddock.protected=.claude -w /workspace -e HOME=/home/agent -e HTTPS_PROXY=http://pd-a-proxy:3128 -e https_proxy=http://pd-a-proxy:3128 -e HTTP_PROXY=http://pd-a-proxy:3128 -e http_proxy=http://pd-a-proxy:3128 -e NO_PROXY=localhost\,127.0.0.1 -e no_proxy=localhost\,127.0.0.1 -e NODE_USE_ENV_PROXY=1 -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 -e DISABLE_AUTOUPDATER=1 -e DISABLE_UPDATES=1 -e DISABLE_ERROR_REPORTING=1 -e DISABLE_FEEDBACK_COMMAND=1 -e CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1 -e ENABLE_CLAUDEAI_MCP_SERVERS=false -e CLAUDE_CODE_DISABLE_ARTIFACT=1 -e CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1 -e PADDOCK_INSTANCE=a -e PADDOCK_TOOL=claude localhost/paddock-claude:2.0.0 sleep infinity 
+network create --internal --disable-dns -o isolate=true --label paddock.instance=b pd-b-int 
+network create -o isolate=true --label paddock.instance=b pd-b-ext 
+volume create --label paddock.instance=b pd-b-home 
+create --name pd-b-proxy --label paddock.instance=b --init --stop-timeout 5 --userns=keep-id --user UID:GID --cap-drop=ALL --security-opt=no-new-privileges --memory=256m --cpus=0.5 --pids-limit=256 --hostname pd-b-proxy --network pd-b-int:ip=10.89.1.254 --network pd-b-ext --read-only --tmpfs /tmp:rw\,mode=1777\,size=64m -v ROOT/home/.config/paddock/instances/b/proxy:/etc/paddock:ro localhost/paddock-proxy:latest 
+create --name pd-b-agent --label paddock.instance=b --init --stop-timeout 5 --userns=keep-id --user UID:GID --cap-drop=ALL --security-opt=no-new-privileges --memory=4g --cpus=8 --pids-limit=2048 --label paddock.tool=claude --label paddock.packages= --label paddock.settings= --hostname b --network pd-b-int --dns=none --add-host pd-b-proxy:10.89.1.254 -v pd-b-home:/home/agent:U -v ROOT/ws/b:/workspace:bind -v ROOT/ws/b/.claude:/workspace/.claude:ro\,bind --label paddock.protected=.claude -w /workspace -e HOME=/home/agent -e HTTPS_PROXY=http://pd-b-proxy:3128 -e https_proxy=http://pd-b-proxy:3128 -e HTTP_PROXY=http://pd-b-proxy:3128 -e http_proxy=http://pd-b-proxy:3128 -e NO_PROXY=localhost\,127.0.0.1 -e no_proxy=localhost\,127.0.0.1 -e NODE_USE_ENV_PROXY=1 -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 -e DISABLE_AUTOUPDATER=1 -e DISABLE_UPDATES=1 -e DISABLE_ERROR_REPORTING=1 -e DISABLE_FEEDBACK_COMMAND=1 -e CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1 -e ENABLE_CLAUDEAI_MCP_SERVERS=false -e CLAUDE_CODE_DISABLE_ARTIFACT=1 -e CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1 -e PADDOCK_INSTANCE=b -e PADDOCK_TOOL=claude localhost/paddock-claude:2.0.0 sleep infinity 
+start pd-a-proxy 
+start pd-a-agent 
+start pd-b-proxy 
+start pd-b-agent 
+stop -t 5 pd-a-agent 
+stop -t 5 pd-a-proxy 
+stop -t 5 pd-b-agent 
+stop -t 5 pd-b-proxy 
+rm -f -t 5 pd-b-agent 
+rm -f -t 5 pd-b-proxy 
+create --name pd-b-proxy --label paddock.instance=b --init --stop-timeout 5 --userns=keep-id --user UID:GID --cap-drop=ALL --security-opt=no-new-privileges --memory=256m --cpus=0.5 --pids-limit=256 --hostname pd-b-proxy --network pd-b-int:ip=10.89.1.254 --network pd-b-ext --read-only --tmpfs /tmp:rw\,mode=1777\,size=64m -v ROOT/home/.config/paddock/instances/b/proxy:/etc/paddock:ro localhost/paddock-proxy:latest 
+create --name pd-b-agent --label paddock.instance=b --init --stop-timeout 5 --userns=keep-id --user UID:GID --cap-drop=ALL --security-opt=no-new-privileges --memory=4g --cpus=8 --pids-limit=2048 --label paddock.tool=claude --label paddock.packages= --label paddock.settings= --hostname b --network pd-b-int --dns=none --add-host pd-b-proxy:10.89.1.254 -v pd-b-home:/home/agent:U -v ROOT/ws/b:/workspace:bind -v ROOT/ws/b/.claude:/workspace/.claude:ro\,bind --label paddock.protected=.claude -w /workspace -e HOME=/home/agent -e HTTPS_PROXY=http://pd-b-proxy:3128 -e https_proxy=http://pd-b-proxy:3128 -e HTTP_PROXY=http://pd-b-proxy:3128 -e http_proxy=http://pd-b-proxy:3128 -e NO_PROXY=localhost\,127.0.0.1 -e no_proxy=localhost\,127.0.0.1 -e NODE_USE_ENV_PROXY=1 -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 -e DISABLE_AUTOUPDATER=1 -e DISABLE_UPDATES=1 -e DISABLE_ERROR_REPORTING=1 -e DISABLE_FEEDBACK_COMMAND=1 -e CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1 -e ENABLE_CLAUDEAI_MCP_SERVERS=false -e CLAUDE_CODE_DISABLE_ARTIFACT=1 -e CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1 -e PADDOCK_INSTANCE=b -e PADDOCK_TOOL=claude localhost/paddock-claude:2.0.0 sleep infinity 
+rm -f -t 5 pd-a-agent pd-a-proxy 
+volume rm -f pd-a-home 
+network rm -f pd-a-ext pd-a-int 
+=== files
+-rw-r--r-- ROOT/home/.config/paddock/images -> 
+-rw-r--r-- ROOT/home/.config/paddock/instances/b/domains.txt -> 
+-rw-r--r-- ROOT/home/.config/paddock/instances/b/packages.txt -> 
+-rw-r--r-- ROOT/home/.config/paddock/instances/b/proxy/allowlist.txt -> 
+-rw-r--r-- ROOT/home/.config/paddock/instances/b/proxy/squid.conf -> 
+-rw-r--r-- ROOT/home/.config/paddock/instances/b/session.lock -> 
+-rw-r--r-- ROOT/home/.config/paddock/instances/b/settings.txt -> 
+-rw-r--r-- ROOT/home/.config/paddock/instances/b/tool -> 
+-rw-r--r-- ROOT/home/.config/paddock/instances/b/workspace -> 
+drwx------ ROOT/home/.config/paddock/instances -> 
+drwxr-xr-x ROOT/home/.config/paddock/instances/b -> 
+drwxr-xr-x ROOT/home/.config/paddock/instances/b/proxy -> 
+drwxr-xr-x ROOT/ws/a -> 
+drwxr-xr-x ROOT/ws/a/.claude -> 
+drwxr-xr-x ROOT/ws/b -> 
+drwxr-xr-x ROOT/ws/b/.claude -> 
+--- ROOT/home/.config/paddock/images
+claude=2.0.0
+--- ROOT/home/.config/paddock/instances/b/domains.txt
+# extra domains for instance b (example.com or .example.com)
+--- ROOT/home/.config/paddock/instances/b/packages.txt
+# extra pacman packages for instance b, built into its own image
+--- ROOT/home/.config/paddock/instances/b/proxy/allowlist.txt
+# generated by paddock: domains.txt + tools/claude/domains.txt + instances/b/domains.txt
+api.anthropic.com
+claude.ai
+platform.claude.com
+paddock.invalid
+--- ROOT/home/.config/paddock/instances/b/proxy/squid.conf
+# generated by paddock for instance 'b' - do not edit, regenerated on start
+# and on every 'paddock domains' change.
+
+# Listen on the internal network only.
+http_port 10.89.1.254:3128
+icp_port 0
+htcp_port 0
+
+pid_filename /tmp/squid.pid
+coredump_dir /tmp
+cache deny all
+cache_mem 8 MB
+via off
+forwarded_for delete
+httpd_suppress_version_string on
+shutdown_lifetime 1 seconds
+logfile_rotate 0
+
+logformat paddock paddock-access %{%Y-%m-%dT%H:%M:%S%z}tl %>a %rm %>rd %>rP %Ss %>Hs
+access_log stdio:/dev/stdout paddock
+cache_log /dev/stderr
+
+acl agent_net src 10.89.1.0/24
+acl allowlist dstdomain -n "/etc/paddock/allowlist.txt"
+acl CONNECT method CONNECT
+acl port_https port 443
+acl port_http port 80
+acl proto_http proto HTTP
+# Loopback, "this network", RFC 1918, CGNAT, link-local, IETF/test/benchmark
+# ranges, multicast/reserved; IPv6 loopback/unspecified, NAT64, ULA, link-local,
+# documentation, multicast. No ::ffff:0:0/96: with IPv6 on, Squid stores IPv4
+# addresses v4-mapped, so that entry equals 0.0.0.0/0 and would deny every IPv4
+# destination. Mapped addresses are matched by the IPv4 entries instead.
+acl forbidden_dst dst 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.88.99.0/24 192.168.0.0/16 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 224.0.0.0/4 240.0.0.0/4
+acl forbidden_dst dst ::/128 ::1/128 64:ff9b::/96 64:ff9b:1::/48 fc00::/7 fe80::/10 fec0::/10 2001:db8::/32 ff00::/8
+
+http_access deny !agent_net
+http_access deny !allowlist
+http_access deny CONNECT !port_https
+http_access deny !CONNECT !port_http
+http_access deny !CONNECT !proto_http
+http_access deny forbidden_dst
+http_access allow agent_net
+http_access deny all
+
+--- ROOT/home/.config/paddock/instances/b/settings.txt
+# tool settings that are on for instance b (see paddock settings b list)
+--- ROOT/home/.config/paddock/instances/b/tool
+claude
+--- ROOT/home/.config/paddock/instances/b/workspace
+ROOT/ws/b
