@@ -5,12 +5,21 @@
 
 use std::env;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use crate::config::{Ctx, Instance, exe_dir};
 use crate::fsutil::{is_below, overlap, read_path_file, resolve, subdirs};
+use crate::sys;
 use crate::ui::{Context, Res};
-use std::os::unix::ffi::OsStrExt;
+
+/// Where tmux puts its sockets: in $TMUX_TMPDIR, or in /tmp if that is unset or
+/// does not exist. Who can reach one can type into the panes.
+pub fn tmux_dirs() -> Vec<PathBuf> {
+    let set = env::var_os("TMUX_TMPDIR").filter(|v| !v.is_empty()).map(PathBuf::from);
+    let name = format!("tmux-{}", sys::euid());
+    set.into_iter().chain(["/tmp".into()]).map(|d| d.join(&name)).collect()
+}
 
 impl Ctx {
     /// Resolves and vets a workspace path. It must not overlap `extra` paths.
@@ -35,19 +44,21 @@ impl Ctx {
         {
             die!("refusing to use {shown}: it is in a hidden directory of $HOME");
         }
-        // paddock itself, its config and data, and the user's runtime dir (sockets).
+        // paddock itself, its config and data, and the user's runtime dir and tmux's
+        // (sockets).
         let mut forbidden = vec![self.config_dir.clone()];
         forbidden.extend(self.data_dir.clone());
         forbidden.extend(exe_dir());
         for v in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR"] {
             forbidden.extend(env::var_os(v).map(PathBuf::from));
         }
+        forbidden.extend(tmux_dirs());
         forbidden.extend_from_slice(extra);
         for s in forbidden.iter().filter(|s| !s.as_os_str().is_empty()) {
             let s = real(s)?;
             if overlap(&p, &s) {
                 die!(
-                    "refusing to use {shown}: it overlaps {} (paddock, its config or data, your runtime dir or Podman's storage)",
+                    "refusing to use {shown}: it overlaps {} (paddock, its config or data, your runtime dir, tmux's sockets or Podman's storage)",
                     s.display()
                 );
             }
@@ -122,5 +133,17 @@ impl Instance<'_> {
         }
         self.check_workspace_overlap(&ws)?;
         Ok(ws)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tmux_sockets_in_tmp() {
+        let dirs = tmux_dirs();
+        assert!(dirs.iter().any(|d| overlap(Path::new("/tmp"), d)));
+        assert!(!dirs.iter().any(|d| overlap(Path::new("/tmp/project"), d)));
     }
 }

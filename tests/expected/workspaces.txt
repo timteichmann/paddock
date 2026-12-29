@@ -20,10 +20,10 @@ $ paddock create claude b ROOT/home/.config/paddock
 paddock: error: refusing to use ROOT/home/.config/paddock: it is in a hidden directory of $HOME
 -> 1
 $ paddock create claude b DATA/x
-paddock: error: refusing to use DATA/x: it overlaps DATA (paddock, its config or data, your runtime dir or Podman's storage)
+paddock: error: refusing to use DATA/x: it overlaps DATA (paddock, its config or data, your runtime dir, tmux's sockets or Podman's storage)
 -> 1
 $ paddock create claude b ROOT/stub/store/x
-paddock: error: refusing to use ROOT/stub/store/x: it overlaps ROOT/stub/store (paddock, its config or data, your runtime dir or Podman's storage)
+paddock: error: refusing to use ROOT/stub/store/x: it overlaps ROOT/stub/store (paddock, its config or data, your runtime dir, tmux's sockets or Podman's storage)
 -> 1
 $ paddock create claude b ROOT/ws
 paddock: error: workspace ROOT/ws overlaps the workspace of instance 'a' (ROOT/ws/a); nested workspaces are not supported
@@ -36,6 +36,9 @@ paddock: error: workspace ROOT/ws/a/in/x overlaps the workspace of instance 'a' 
 -> 1
 $ paddock create claude b ROOT/link2/x
 paddock: error: refusing to use ROOT/home/.config/x: it is in a hidden directory of $HOME
+-> 1
+$ paddock create claude b ROOT/ws/t
+paddock: error: refusing to use ROOT/ws/t: it overlaps ROOT/ws/t/tmux-UID (paddock, its config or data, your runtime dir, tmux's sockets or Podman's storage)
 -> 1
 $ paddock create claude b ROOT/file
 paddock: error: ROOT/file exists and is not a directory

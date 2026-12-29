@@ -305,13 +305,16 @@ def main(tmp):
 def split(tmp):
     """Attach next to a shell of the host, in tmux."""
     r, stub, cfg, env = setup(tmp)
-    env |= {"SHELL": "/bin/bash", "TMUX_TMPDIR": str(r)}
+    env |= {"SHELL": "/bin/bash", "XDG_RUNTIME_DIR": str(r / "run")}
+    (r / "run").mkdir()
     (stub / "hangup").touch()
     calls = lambda: (stub / "calls").read_text()
     t = Tui(env, "tui", columns=200)
 
+    socket = None
+
     def tmux(*args):
-        p = subprocess.run(["tmux", "-L", f"paddock-{t.pid}", *args], env=env, capture_output=True, text=True)
+        p = subprocess.run(["tmux", *(socket or ["-S", f"{r}/run/paddock-{t.pid}"]), *args], env=env, capture_output=True, text=True)
         return p.stdout.strip()
 
     def panes(want):
@@ -477,6 +480,22 @@ def split(tmp):
           calls().count("stop -t 5 pd-a-agent") > n and tmux("list-sessions") == "", calls()[-300:])
     while time.monotonic() < end and not os.waitpid(t.pid, os.WNOHANG)[0]:
         time.sleep(0.05)
+
+    del env["XDG_RUNTIME_DIR"]
+    for where, want in (r, "agent*\nhost"), (r / "ws", ""):
+        env["TMUX_TMPDIR"] = str(where)
+        t = Tui(env, "tui", columns=200)
+        socket = ["-L", f"paddock-{t.pid}"]
+        attached = attach()
+        shown = tmux("list-panes", "-F", "#{?@paddock_agent,agent,host}#{?pane_active,*,}")
+        what = "no split if the agent could reach tmux's socket" if want == "" else "works without a runtime dir"
+        check(what, attached and shown == want, shown)
+        t.keys("quit\n")
+        t.shows("Press Enter")
+        t.keys("\n")
+        t.shows("paddock instances")
+        t.keys("qy")
+        t.ends()
 
     (cfg / "config").write_text("split_width=\n")
     t = Tui(env, "tui", columns=200)
