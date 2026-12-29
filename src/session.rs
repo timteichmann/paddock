@@ -5,8 +5,9 @@
 
 use std::env;
 use std::ffi::OsString;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::IsTerminal;
+use std::os::unix::fs::MetadataExt;
 use std::process::Stdio;
 use std::sync::mpsc;
 use std::thread;
@@ -58,6 +59,20 @@ fn hangup(container: &str, id: &str) {
     podman::succeeds(&["exec", container, "bash", "-c", script, "_", id]);
 }
 
+/// Processes that took a shared flock on a file with this inode number, from
+/// /proc/locks: "1: FLOCK ADVISORY READ <pid> <major>:<minor>:<inode> 0 EOF".
+fn shared_locks(locks: &str, inode: u64) -> Vec<u32> {
+    let holder = |line: &str| {
+        let f: Vec<&str> = line.split_ascii_whitespace().collect();
+        let [_, "FLOCK", _, "READ", pid, file, ..] = f[..] else {
+            return None;
+        };
+        let same = file.rsplit(':').next()?.parse() == Ok(inode);
+        pid.parse().ok().filter(|_| same)
+    };
+    locks.lines().filter_map(holder).collect()
+}
+
 impl Instance<'_> {
     /// Opens the instance's session lock and takes it shared. attach/shell
     /// hold it while their session runs; ending a session tries to take it
@@ -69,6 +84,23 @@ impl Instance<'_> {
         let f = File::options().append(true).create(true).open(&p).context(what)?;
         f.lock_shared().context(what)?;
         Ok(f)
+    }
+
+    /// Number of attach/shell sessions: each holds the session lock.
+    pub fn sessions(&self) -> usize {
+        let Ok(file) = fs::canonicalize(self.dir.join("session.lock")) else {
+            return 0;
+        };
+        let Ok(inode) = fs::metadata(&file).map(|m| m.ino()) else {
+            return 0;
+        };
+        let locks = fs::read_to_string("/proc/locks").unwrap_or_default();
+        // Another file system can have the same inode number.
+        let holds = |pid: &u32| {
+            let fds = fs::read_dir(format!("/proc/{pid}/fd")).into_iter().flatten().flatten();
+            fds.into_iter().any(|fd| fs::read_link(fd.path()).is_ok_and(|p| p == file))
+        };
+        shared_locks(&locks, inode).iter().filter(|p| holds(p)).count()
     }
 
     /// Runs `command` in the agent container as an interactive session:
@@ -127,5 +159,22 @@ impl Instance<'_> {
             info!("instance '{}' stopped (last session ended)", self.name);
         }
         Ok(code)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn shared_locks() {
+        let locks = "\
+1: FLOCK  ADVISORY  READ 11 00:2d:77 0 EOF
+2: FLOCK  ADVISORY  WRITE 12 00:2d:77 0 EOF
+2: -> FLOCK  ADVISORY  READ 13 00:2d:77 0 EOF
+3: POSIX  ADVISORY  READ 14 00:2d:77 0 EOF
+4: FLOCK  ADVISORY  READ 15 00:2d:770 0 EOF
+5: FLOCK  ADVISORY  READ 16 00:2d:77 0 EOF
+";
+        assert_eq!(super::shared_locks(locks, 77), [11, 16]);
+        assert!(super::shared_locks("", 77).is_empty());
     }
 }

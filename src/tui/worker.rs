@@ -80,6 +80,7 @@ fn rows(ctx: &Ctx) -> Vec<Row> {
             packages: inst.packages().unwrap_or_default(),
             settings: settings(ctx, &inst),
             yolo_args: inst.load_tool().map(|t| t.yolo_args).unwrap_or_default(),
+            sessions: inst.sessions(),
             outdated: states.get(&inst.agent()).map(|c| inst.outdated(c)).unwrap_or_default(),
         });
     }

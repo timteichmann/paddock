@@ -42,6 +42,8 @@ pub struct Row {
     pub settings: Vec<Setting>,
     /// What `attach --yolo` adds to the tool's command; empty if it has none.
     pub yolo_args: String,
+    /// Open attach and shell sessions.
+    pub sessions: usize,
     /// What changed since the containers were created, for a recreate.
     pub outdated: Vec<&'static str>,
 }
@@ -652,7 +654,9 @@ impl App {
             KeyCode::PageUp => self.move_by(-10),
             KeyCode::PageDown => self.move_by(10),
             KeyCode::Home => self.move_by(isize::MIN),
-            KeyCode::End if self.focus == Focus::Lower && self.pane == Pane::Log => self.cursor = None,
+            KeyCode::End if self.focus == Focus::Lower && self.pane == Pane::Log => {
+                self.cursor = None
+            }
             KeyCode::End => self.move_by(isize::MAX),
             KeyCode::Char('d') if self.pane == Pane::Log => self.denied_only = !self.denied_only,
             KeyCode::Char('/') => {
@@ -708,16 +712,20 @@ impl App {
             KeyCode::Char('s') => {
                 self.ask_about("start", "Start", "It keeps running until you stop it.", &[]);
             }
-            KeyCode::Char('x') => self.ask_about("stop", "Stop", "This ends its sessions.", &[]),
+            KeyCode::Char('x') => {
+                let note = self.row().map(|r| ends(r.sessions)).unwrap_or_default();
+                self.ask_about("stop", "Stop", &note, &[]);
+            }
             KeyCode::Char('c') => {
                 self.ask_about("check", "Check the workspace of", "This changes nothing.", &[]);
             }
-            KeyCode::Char('r') => self.ask_about(
-                "recreate",
-                "Recreate the containers of",
-                "This ends its sessions and stops it. The workspace and the home volume with the login are kept.",
-                &[],
-            ),
+            KeyCode::Char('r') => {
+                let note = format!(
+                    "This stops it. {} The workspace and the home volume with the login are kept.",
+                    self.row().map(|r| ends(r.sessions)).unwrap_or_default()
+                );
+                self.ask_about("recreate", "Recreate the containers of", &note, &[]);
+            }
             KeyCode::Char('D') => {
                 self.dialog = self.name().map(|name| Dialog::Remove { name, typed: String::new() });
             }
@@ -1124,6 +1132,15 @@ impl App {
     }
 }
 
+/// What stopping does to the open sessions.
+fn ends(sessions: usize) -> String {
+    match sessions {
+        0 => "No session is open.".into(),
+        1 => "This ends the open session.".into(),
+        n => format!("This ends the {n} open sessions."),
+    }
+}
+
 /// Types `key` into a text field. False if it closes the dialog.
 pub fn edit(text: &mut String, key: KeyCode) -> bool {
     match key {
@@ -1156,6 +1173,7 @@ pub mod tests {
                 .map(|s| Setting { name: s.into(), description: "does it".into(), on: s == "two" })
                 .into(),
             yolo_args: "--dangerous".into(),
+            sessions: 0,
             outdated: Vec::new(),
         }
     }
@@ -1334,6 +1352,14 @@ pub mod tests {
         assert_eq!(a.dialog, None);
         assert_eq!(press(&mut a, "s"), None);
         press(&mut a, "n");
+        for (sessions, note) in [(0, "No session"), (1, "the open"), (2, "the 2 open")] {
+            a.rows[0].sessions = sessions;
+            for key in ["x", "r"] {
+                press(&mut a, key);
+                assert!(matches!(&a.dialog, Some(Dialog::Ask(q)) if q.text.contains(note)));
+                press(&mut a, "n");
+            }
+        }
         // Enter is no, unless yes was selected.
         assert_eq!((press(&mut a, "x\n"), a.dialog.clone()), (None, None));
         assert_eq!((press(&mut a, "x^^vv\n"), a.dialog.clone()), (None, None));
