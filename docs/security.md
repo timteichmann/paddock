@@ -33,6 +33,11 @@ other tools on a workspace the agent can write to.
 
 - Exfiltration to allowlisted domains is possible (non-goal). Allowlisting a broad
   domain such as `.githubusercontent.com` or `.amazonaws.com` widens it a lot.
+- The proxy checks the host name of a `CONNECT`, not the one in the TLS connection inside.
+  Many sites share the servers of a CDN, so an agent that may reach one of them
+  can possibly reach others there by asking for another name (SNI, or the `Host`
+  header). Keep this in mind for allowlisted domains behind a CDN, also those that
+  the tool needs.
 - If the host has a **public** IP and an allowlisted name resolves to it, the
   proxy will connect to it. Private and host-internal addresses are blocked.
 - Squid resolves a name once for the policy check and reuses that answer to
