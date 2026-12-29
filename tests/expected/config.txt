@@ -95,6 +95,16 @@ $ paddock domains a add c.org
 paddock: proxy reloaded
 -> 0
 $ paddock list
+paddock: error: PADDOCK_DATA_DIR must be an absolute path
+-> 1
+$ paddock list
+NAME                             STATE      TOOL       DOMAINS PKGS  WORKSPACE
+a                                running    claude     2       0     ROOT/ws/a
+-> 0
+$ paddock list
+paddock: error: HOME is not set to an absolute path
+-> 1
+$ paddock list
 NAME                             STATE      TOOL       DOMAINS PKGS  WORKSPACE
 a                                running    claude     2       0     ROOT/ws/a
 -> 0

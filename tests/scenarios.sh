@@ -119,6 +119,8 @@ s_config() {
   echo 'include x' >"$C/squid-extra.conf"; p start a; p domains a add b.org
   cat "$C/instances/a/proxy/squid.conf"
   del "$C/squid-extra.conf"; p domains a add c.org
+  # Relative paths could lead into a workspace.
+  PADDOCK_DATA_DIR=share p list; XDG_CONFIG_HOME=x p list; HOME=x p list
   printf 'a.com b.com # x\n\nbad_one.com\n' >"$C/instances/a/domains.txt"
   p list; p domains a add x.org; p recreate a
   printf 'a.com\x1b[2K\n' >"$C/instances/a/domains.txt"; p recreate a

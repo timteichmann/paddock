@@ -176,7 +176,7 @@ after removal it prints the manual clean-up commands.
 
 ### Data directory
 
-paddock looks for the data directory in `$PADDOCK_DATA_DIR`, then `share/` next
+paddock looks for the data directory in `$PADDOCK_DATA_DIR` (an absolute path), then `share/` next
 to the (symlink-resolved) program, then `<prefix>/share/paddock` for a program in
 `<prefix>/bin`, then `share/` of the checkout for `target/release/paddock`, then `~/.local/share/paddock`, `/usr/local/share/paddock` and
 `/usr/share/paddock`. Running `target/release/paddock` from a checkout uses the
