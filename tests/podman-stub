@@ -68,10 +68,15 @@ case "$1 ${2-}" in
   "network rm") log "$@"; remove net "${@:3}" ;;
   "volume rm") log "$@"; remove vol "${@:3}" ;;
   "ps "*)
-    if [[ $* == *.State* ]]; then
+    if [[ $* == *"--format json"* ]]; then
+      sep="[" out=""
       for n in $(list ctr "$@"); do
-        if [[ -e $STUB/run/$n ]]; then echo "$n|running"; else echo "$n|created"; fi
+        if [[ -e $STUB/run/$n ]]; then state=running; else state=created; fi
+        l=$(grep '^paddock\.' "$STUB/ctr/$n" | sed 's/\([^=]*\)=\(.*\)/"\1":"\2"/' | paste -sd,)
+        out+="$sep{\"Names\":[\"$n\"],\"State\":\"$state\",\"Image\":\"$(label "$STUB/ctr/$n" image)\",\"Labels\":{$l}}"
+        sep=,
       done
+      echo "${out:-[}]"
     else list ctr "$@"; fi ;;
   "network ls") list net "$@" ;;
   "volume ls") list vol "$@" ;;

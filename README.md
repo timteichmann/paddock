@@ -169,6 +169,10 @@ own home volume `pd-web-home` and survives `stop`/`start` and `recreate`
 - `d` shows denied requests only, `m` all messages, `q` quits. Instances keep
   running.
 
+The column `RECREATE` appears when packages, settings or the version of the tool
+changed since an instance's containers were created. It does not notice a tool
+image rebuilt with the same version (`build --refresh`).
+
 The TUI runs the commands above, so it does what they do; their warnings appear
 under the log. To create instances or change packages and settings, use the
 commands. `cargo build --release --no-default-features` builds paddock without the TUI and

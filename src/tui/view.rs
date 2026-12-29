@@ -99,27 +99,38 @@ fn instances(f: &mut Frame, app: &mut App, area: Rect) {
         f.render_widget(Paragraph::new(text).block(b), area);
         return;
     }
+    let outdated = app.rows.iter().map(|r| r.outdated.join(",").len()).max().unwrap_or(0) as u16;
     let rows = app.rows.iter().map(|r| {
         let s = &r.summary;
-        Row::new([
+        let mut cells = vec![
             Cell::new(s.name.clone()),
             Cell::new(s.state.clone()).style(state_style(&s.state)),
             Cell::new(s.tool.clone()),
             Cell::new(s.domains.to_string()),
             Cell::new(s.packages.to_string()),
-            Cell::new(s.workspace.clone()),
-        ])
+        ];
+        if outdated > 0 {
+            cells.push(Cell::new(r.outdated.join(",")).fg(Color::Yellow));
+        }
+        cells.push(Cell::new(s.workspace.clone()));
+        Row::new(cells)
     });
     let name = app.rows.iter().map(|r| r.summary.name.len()).max().unwrap_or(0).max(4) as u16;
-    let widths = [
+    let mut widths = vec![
         Constraint::Length(name),
         Constraint::Length(9),
         Constraint::Length(10),
         Constraint::Length(7),
         Constraint::Length(4),
-        Constraint::Fill(1),
     ];
-    let header = Row::new(["NAME", "STATE", "TOOL", "DOMAINS", "PKGS", "WORKSPACE"]).bold();
+    let mut header = vec!["NAME", "STATE", "TOOL", "DOMAINS", "PKGS"];
+    if outdated > 0 {
+        widths.push(Constraint::Length(outdated.max(8)));
+        header.push("RECREATE");
+    }
+    widths.push(Constraint::Fill(1));
+    header.push("WORKSPACE");
+    let header = Row::new(header).bold();
     let table = Table::new(rows, widths)
         .header(header)
         .block(b)
@@ -337,12 +348,14 @@ mod tests {
     }
 
     #[test]
-    fn allowlist_and_input() {
+    fn allowlist_and_outdated() {
         let mut a = app();
+        assert!(!screen(&mut a, 90, 20).contains("packages"));
+        a.rows[1].outdated = vec!["packages", "version"];
         press(&mut a, "l");
         let s = screen(&mut a, 90, 20);
         println!("{s}");
-        assert!(s.contains("instance  .ok.org"));
+        assert!(s.contains("instance  .ok.org") && s.contains("0     packages,version  /home"));
         press(&mut a, "D");
         press(&mut a, "ap");
         let s = screen(&mut a, 90, 20);

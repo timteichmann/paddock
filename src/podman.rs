@@ -81,13 +81,34 @@ pub fn container_state(name: &str) -> String {
         .map_or("missing".into(), |s| s.trim().into())
 }
 
-/// State of every container of an instance, by name.
-pub fn instance_containers() -> HashMap<String, String> {
+/// A container as `podman ps` lists it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Container {
+    pub state: String,
+    pub image: String,
+    pub labels: HashMap<String, String>,
+}
+
+/// Every container of an instance, by name.
+pub fn instance_containers() -> HashMap<String, Container> {
     let filter = format!("label={LABEL}");
-    lines(&["ps", "-a", "--filter", &filter, "--format", "{{.Names}}|{{.State}}"])
-        .iter()
-        .filter_map(|l| l.split_once('|'))
-        .map(|(n, s)| (n.into(), s.to_ascii_lowercase()))
+    let json = capture(&["ps", "-a", "--filter", &filter, "--format", "json"]).unwrap_or_default();
+    containers_in_json(&json)
+}
+
+fn containers_in_json(json: &str) -> HashMap<String, Container> {
+    let list: Vec<serde_json::Value> = serde_json::from_str(json).unwrap_or_default();
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+    list.iter()
+        .filter_map(|c| {
+            let labels = c["Labels"].as_object().into_iter().flatten();
+            let container = Container {
+                state: text(&c["State"]).to_ascii_lowercase(),
+                image: text(&c["Image"]),
+                labels: labels.map(|(k, v)| (k.clone(), text(v))).collect(),
+            };
+            Some((c["Names"].get(0)?.as_str()?.into(), container))
+        })
         .collect()
 }
 
@@ -119,6 +140,22 @@ fn label_in_json(json: &str, label: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::label_in_json;
+
+    #[test]
+    fn containers() {
+        let json = r#"[{"Names":["pd-a-agent"],"State":"running","Image":"localhost/x:1",
+            "Labels":{"paddock.packages":"jq"},"Pid":1},
+            {"Names":["pd-b-agent"],"State":"Exited","Image":"","Labels":null}, {"Names":null}]"#;
+        let c = super::containers_in_json(json);
+        assert_eq!(c.len(), 2);
+        assert_eq!(
+            (&*c["pd-a-agent"].state, &*c["pd-a-agent"].image),
+            ("running", "localhost/x:1")
+        );
+        assert_eq!(c["pd-a-agent"].labels["paddock.packages"], "jq");
+        assert_eq!(c["pd-b-agent"].state, "exited");
+        assert!(super::containers_in_json("").is_empty());
+    }
 
     #[test]
     fn labels() {

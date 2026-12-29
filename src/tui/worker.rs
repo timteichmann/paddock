@@ -31,13 +31,13 @@ pub enum Event {
 
 fn rows(ctx: &Ctx) -> Vec<Row> {
     let states = podman::instance_containers();
-    let state = |c: String| states.get(&c).map_or("missing", String::as_str);
+    let state = |c: &str| states.get(c).map_or("missing", |c| c.state.as_str());
     let mut rows = Vec::new();
     for name in ctx.configured_instances() {
         let Ok(inst) = ctx.instance(&name) else {
             continue;
         };
-        let (agent, proxy) = (state(inst.agent()), state(inst.proxy()));
+        let (agent, proxy) = (state(&inst.agent()), state(&inst.proxy()));
         rows.push(Row {
             summary: inst.summary(agent, proxy),
             proxy: proxy.into(),
@@ -50,6 +50,7 @@ fn rows(ctx: &Ctx) -> Vec<Row> {
                 })
                 .collect(),
             yolo_args: inst.load_tool().map(|t| t.yolo_args).unwrap_or_default(),
+            outdated: states.get(&inst.agent()).map(|c| inst.outdated(c)).unwrap_or_default(),
         });
     }
     rows

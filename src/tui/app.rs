@@ -26,6 +26,8 @@ pub struct Row {
     pub allowlist: Vec<(Source, String)>,
     /// What `attach --yolo` adds to the tool's command; empty if it has none.
     pub yolo_args: String,
+    /// What changed since the containers were created, for a recreate.
+    pub outdated: Vec<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -443,6 +445,7 @@ pub mod tests {
             proxy: state.into(),
             allowlist: allowlist.iter().map(|s| (Source::Instance, s.to_string())).collect(),
             yolo_args: "--dangerous".into(),
+            outdated: Vec::new(),
         }
     }
 
