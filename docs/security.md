@@ -53,6 +53,9 @@ other tools on a workspace the agent can write to.
   prompt that shows the git status, what the agent plants meanwhile (see
   [nested repositories](#git)) can run at the next prompt. Go back to the agent's
   pane when you are done, or set `split_width=` to have no such shell.
+- The agent can see the host path of the workspace and of Podman's storage, and so your
+  username, in `/proc/self/mountinfo`. The kernel shows it for every bind mount. It gives
+  no access to these paths; if a directory name is confidential, keep the workspace elsewhere.
 - Kernel and Podman escapes are out of scope; use a VM for untrusted code.
 
 ## Workspace paths
